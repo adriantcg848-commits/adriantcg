@@ -4,6 +4,7 @@ import {
   detectVariantFromPriceChartingSlug,
   extractVariantFromName,
   normalizeVariantKey,
+  SPECIAL_FOIL_VARIANTS,
 } from "@/lib/card-variant";
 
 export const dynamic = "force-dynamic";
@@ -454,8 +455,32 @@ function buildEbayQuery(
     parts.push('"Poke Ball"', '-"Master Ball"');
   } else if (vLower.includes("reverse")) {
     parts.push('"Reverse Holo"');
+  } else if (vLower.includes("cracked ice")) {
+    parts.push('"Cracked Ice"');
+  } else if (vLower.includes("shattered")) {
+    parts.push('"Shattered Holo"');
+  } else if (vLower.includes("confetti")) {
+    parts.push('"Confetti Holo"');
+  } else if (vLower.includes("crosshatch")) {
+    parts.push("Crosshatch");
+  } else if (vLower.includes("water web")) {
+    parts.push('"Water Web"');
+  } else if (vLower.includes("mirror holo")) {
+    parts.push('"Mirror Holo"');
+  } else if (vLower.includes("tinsel")) {
+    parts.push('"Tinsel Holo"');
   } else if (vLower.includes("cosmos")) {
     parts.push('"Cosmos Holo"');
+  } else if (vLower.includes("pokémon center") || vLower.includes("pokemon center")) {
+    parts.push('"Pokemon Center"');
+  } else if (vLower.includes("prerelease")) {
+    parts.push("Prerelease");
+  } else if (vLower.includes("play!")) {
+    parts.push('"Play Pokemon"');
+  } else if (vLower.includes("league")) {
+    parts.push("League");
+  } else if (vLower.includes("deck exclusive")) {
+    parts.push('"Deck Exclusive"');
   } else if (vLower.includes("staff")) {
     parts.push("Staff");
   } else if (vLower.includes("unlimited")) {
@@ -493,6 +518,11 @@ function hasVariantTitleMismatch(title: string, variant = ""): boolean {
   const isNonHolo = /\bnon[\s-]*holo\b/i.test(t);
   const isMasterBall = /\bmaster\s*ball\b/i.test(t);
   const isPokeBall = /\bpok[eé]\s*ball\b/i.test(t);
+  const isCrackedIce = /\bcracked\s*ice\b/i.test(t);
+  const isCosmos = /\bcosmos\b/i.test(t);
+  const isPokemonCenter = /\bpok[eé]mon\s*center\b/i.test(t);
+  const isPrerelease = /\bpre[\s-]*release\b/i.test(t);
+  const isStaff = /\bstaff\b/i.test(t);
 
   if (v.includes("1st edition")) {
     if (/\bunlimited\b/i.test(t) && !is1stEd) return true;
@@ -533,11 +563,28 @@ function hasVariantTitleMismatch(title: string, variant = ""): boolean {
   }
 
   if (v === "holo") {
-    if (isReverse || isNonHolo || is1stEd || isShadowless || isMasterBall || isPokeBall) {
+    if (
+      isReverse ||
+      isNonHolo ||
+      is1stEd ||
+      isShadowless ||
+      isMasterBall ||
+      isPokeBall ||
+      isCrackedIce ||
+      isCosmos ||
+      isPokemonCenter ||
+      isPrerelease ||
+      isStaff
+    ) {
       return true;
     }
     return false;
   }
+
+  if (v.includes("cracked ice") && (isReverse || isNonHolo || isCosmos)) return true;
+  if (v.includes("cosmos") && (isReverse || isNonHolo || isCrackedIce)) return true;
+  if ((v.includes("pokémon center") || v.includes("pokemon center")) && isStaff) return true;
+  if (v.includes("prerelease") && isStaff) return true;
 
   return false;
 }
@@ -2103,13 +2150,18 @@ function scorePriceChartingVariant(
   const v = (selectedVariant || "").trim().toLowerCase();
 
   if (!v) {
-    // Default lookup (no variant selected): gently prefer standard/unlimited over 1st Edition / Shadowless / Master Ball / Reverse Holo
+    // Default lookup (no variant selected): gently prefer standard/unlimited over special foil/stamp/1st Ed slugs
     // unless explicitly requested in variantTokens
     if (
       slugVariant &&
-      ["1st Edition", "Shadowless", "Master Ball", "Poké Ball", "Reverse Holo", "Staff"].includes(
-        slugVariant
-      ) &&
+      ([
+        "1st Edition",
+        "Shadowless",
+        "Master Ball",
+        "Poké Ball",
+        "Reverse Holo",
+        ...SPECIAL_FOIL_VARIANTS,
+      ].includes(slugVariant)) &&
       !variantTokens.some((vt) => slugVariant.toLowerCase().includes(vt))
     ) {
       return -55;
@@ -2132,11 +2184,12 @@ function scorePriceChartingVariant(
   if (v.includes("reverse")) {
     return slugVariant === "Reverse Holo" ? 200 : -160;
   }
-  if (v.includes("cosmos")) {
-    return slugVariant === "Cosmos Holo" ? 200 : -160;
-  }
-  if (v.includes("staff")) {
-    return slugVariant === "Staff" ? 200 : -160;
+
+  // Exact matching for all special foil & stamp variants (Cosmos Holo, Cracked Ice Holo, Prerelease, Pokémon Center, etc.)
+  for (const sf of SPECIAL_FOIL_VARIANTS) {
+    if (v === sf.toLowerCase()) {
+      return slugVariant === sf ? 200 : -170;
+    }
   }
   if (v === "non-holo") {
     if (slugVariant === "Non-Holo") return 200;
@@ -2717,7 +2770,19 @@ async function fetchPriceChartingData(
       if (v.includes("master ball")) return "Master Ball";
       if (v.includes("poké ball") || v.includes("poke ball")) return "Poke Ball";
       if (v.includes("reverse")) return "Reverse Holo";
+      if (v.includes("cracked ice")) return "Cracked Ice Holo";
+      if (v.includes("shattered")) return "Shattered Holo";
+      if (v.includes("confetti")) return "Confetti Holo";
+      if (v.includes("crosshatch")) return "Crosshatch Holo";
+      if (v.includes("water web")) return "Water Web Holo";
+      if (v.includes("mirror holo")) return "Mirror Holo";
+      if (v.includes("tinsel")) return "Tinsel Holo";
       if (v.includes("cosmos")) return "Cosmos Holo";
+      if (v.includes("pokémon center") || v.includes("pokemon center")) return "Pokemon Center";
+      if (v.includes("prerelease")) return "Prerelease";
+      if (v.includes("play!")) return "Play Pokemon";
+      if (v.includes("league")) return "League";
+      if (v.includes("deck exclusive")) return "Deck Exclusive";
       if (v === "non-holo") return "Non Holo";
       if (v.includes("staff")) return "Staff";
       return "";

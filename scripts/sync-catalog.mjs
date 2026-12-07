@@ -104,7 +104,21 @@ async function syncCategoryTCGCSV(source, usdRate) {
             if (s.includes('master ball')) return 'Master Ball';
             if (s.includes('poke ball') || s.includes('poké ball')) return 'Poké Ball';
             if (s.includes('shadowless')) return 'Shadowless';
+            if (s.includes('cracked ice')) return 'Cracked Ice Holo';
+            if (s.includes('shattered')) return 'Shattered Holo';
+            if (s.includes('confetti')) return 'Confetti Holo';
+            if (s.includes('crosshatch') || s.includes('cross hatch')) return 'Crosshatch Holo';
+            if (s.includes('water web')) return 'Water Web Holo';
+            if (s.includes('mirror holo')) return 'Mirror Holo';
+            if (s.includes('tinsel')) return 'Tinsel Holo';
             if (s.includes('cosmos')) return 'Cosmos Holo';
+            if (s.includes('pokemon center') || s.includes('pokémon center')) return 'Pokémon Center';
+            if (s.includes('prerelease') || s.includes('pre release')) return 'Prerelease';
+            if (s.includes('play! pokemon') || s.includes('play pokemon') || s.includes('prize pack')) {
+              return 'Play! Pokémon';
+            }
+            if (s.includes('league')) return 'League';
+            if (s.includes('deck exclusive') || s.includes('theme deck')) return 'Deck Exclusive';
             if (s.includes('staff')) return 'Staff';
             if (s.includes('1st edition') || s.includes('first edition')) {
               if (s.includes('holo')) return '1st Edition Holo';

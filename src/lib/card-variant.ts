@@ -13,6 +13,18 @@ export type CardVariant =
   | "Master Ball"
   | "Poké Ball"
   | "Cosmos Holo"
+  | "Cracked Ice Holo"
+  | "Shattered Holo"
+  | "Confetti Holo"
+  | "Crosshatch Holo"
+  | "Water Web Holo"
+  | "Mirror Holo"
+  | "Tinsel Holo"
+  | "Prerelease"
+  | "Pokémon Center"
+  | "Play! Pokémon"
+  | "League"
+  | "Deck Exclusive"
   | "Staff";
 
 export const QUICK_VARIANT_OPTIONS: { id: CardVariant; label: string }[] = [
@@ -27,6 +39,23 @@ export const QUICK_VARIANT_OPTIONS: { id: CardVariant; label: string }[] = [
   { id: "Poké Ball", label: "Poké Ball" },
 ];
 
+export const SPECIAL_FOIL_VARIANTS: CardVariant[] = [
+  "Cosmos Holo",
+  "Cracked Ice Holo",
+  "Shattered Holo",
+  "Confetti Holo",
+  "Crosshatch Holo",
+  "Water Web Holo",
+  "Mirror Holo",
+  "Tinsel Holo",
+  "Prerelease",
+  "Pokémon Center",
+  "Play! Pokémon",
+  "League",
+  "Deck Exclusive",
+  "Staff",
+];
+
 export function normalizeSubTypeToVariant(
   rawSubType: string,
   hasMultiplePrintings = true
@@ -37,7 +66,21 @@ export function normalizeSubTypeToVariant(
   if (s.includes("master ball")) return "Master Ball";
   if (s.includes("poke ball") || s.includes("poké ball")) return "Poké Ball";
   if (s.includes("shadowless")) return "Shadowless";
+  if (s.includes("cracked ice")) return "Cracked Ice Holo";
+  if (s.includes("shattered")) return "Shattered Holo";
+  if (s.includes("confetti")) return "Confetti Holo";
+  if (s.includes("crosshatch") || s.includes("cross hatch")) return "Crosshatch Holo";
+  if (s.includes("water web")) return "Water Web Holo";
+  if (s.includes("mirror holo")) return "Mirror Holo";
+  if (s.includes("tinsel")) return "Tinsel Holo";
   if (s.includes("cosmos")) return "Cosmos Holo";
+  if (s.includes("pokemon center") || s.includes("pokémon center")) return "Pokémon Center";
+  if (s.includes("prerelease") || s.includes("pre release")) return "Prerelease";
+  if (s.includes("play! pokemon") || s.includes("play pokemon") || s.includes("prize pack")) {
+    return "Play! Pokémon";
+  }
+  if (s.includes("league")) return "League";
+  if (s.includes("deck exclusive") || s.includes("theme deck")) return "Deck Exclusive";
   if (s.includes("staff")) return "Staff";
 
   if (s.includes("1st edition") || s.includes("1stedition") || s.includes("first edition")) {
@@ -73,11 +116,23 @@ const PAREN_VARIANT_PATTERNS: [RegExp, CardVariant][] = [
   [/\(\s*shadowless\s*\)/i, "Shadowless"],
   [/\(\s*master\s*ball(?:\s*(?:reverse\s*)?holo)?\s*\)/i, "Master Ball"],
   [/\(\s*pok[eé]\s*ball(?:\s*(?:reverse\s*)?holo)?\s*\)/i, "Poké Ball"],
-  [/\(\s*reverse\s*holo(?:foil)?\s*\)/i, "Reverse Holo"],
+  [/\(\s*cracked\s*ice(?:\s*holo(?:foil)?)?\s*\)/i, "Cracked Ice Holo"],
+  [/\(\s*shattered(?:\s*glass)?\s*holo(?:foil)?\s*\)/i, "Shattered Holo"],
+  [/\(\s*confetti\s*holo(?:foil)?\s*\)/i, "Confetti Holo"],
+  [/\(\s*cross[\s-]*hatch(?:\s*holo(?:foil)?)?\s*\)/i, "Crosshatch Holo"],
+  [/\(\s*water\s*web(?:\s*holo(?:foil)?)?\s*\)/i, "Water Web Holo"],
+  [/\(\s*mirror\s*holo(?:foil)?\s*\)/i, "Mirror Holo"],
+  [/\(\s*tinsel\s*holo(?:foil)?\s*\)/i, "Tinsel Holo"],
   [/\(\s*cosmos\s*holo(?:foil)?\s*\)/i, "Cosmos Holo"],
+  [/\(\s*pok[eé]mon\s*center(?:\s*exclusive|\s*stamped)?\s*\)/i, "Pokémon Center"],
+  [/\(\s*pre[\s-]*release(?:\s*promo|\s*stamped)?\s*\)/i, "Prerelease"],
+  [/\(\s*play!?\s*pok[eé]mon(?:\s*stamped|\s*prize\s*pack)?\s*\)/i, "Play! Pokémon"],
+  [/\(\s*(?:pok[eé]mon\s*)?league(?:\s*promo)?\s*\)/i, "League"],
+  [/\(\s*(?:theme\s*)?deck\s*exclusive\s*\)/i, "Deck Exclusive"],
+  [/\(\s*reverse\s*holo(?:foil)?\s*\)/i, "Reverse Holo"],
   [/\(\s*non[\s-]*holo\s*\)/i, "Non-Holo"],
   [/\(\s*holo(?:foil)?\s*\)/i, "Holo"],
-  [/\(\s*staff\s*\)/i, "Staff"],
+  [/\(\s*staff(?:\s*promo|\s*stamped)?\s*\)/i, "Staff"],
 ];
 
 export function extractVariantFromName(rawName: string): {
@@ -112,8 +167,20 @@ export function detectVariantFromPriceChartingSlug(cardSlug: string): CardVarian
   if (s.includes("shadowless")) return "Shadowless";
   if (s.includes("master-ball")) return "Master Ball";
   if (s.includes("poke-ball")) return "Poké Ball";
+  if (s.includes("cracked-ice")) return "Cracked Ice Holo";
+  if (s.includes("shattered-holo") || s.includes("shattered-glass")) return "Shattered Holo";
+  if (s.includes("confetti-holo")) return "Confetti Holo";
+  if (s.includes("crosshatch") || s.includes("cross-hatch")) return "Crosshatch Holo";
+  if (s.includes("water-web")) return "Water Web Holo";
+  if (s.includes("mirror-holo")) return "Mirror Holo";
+  if (s.includes("tinsel-holo")) return "Tinsel Holo";
+  if (s.includes("cosmos-holo") || /(?:^|-)cosmos(?:-|$)/.test(s)) return "Cosmos Holo";
+  if (s.includes("pokemon-center")) return "Pokémon Center";
+  if (s.includes("prerelease") || s.includes("pre-release")) return "Prerelease";
+  if (s.includes("play-pokemon") || s.includes("prize-pack")) return "Play! Pokémon";
+  if (s.includes("league")) return "League";
+  if (s.includes("deck-exclusive") || s.includes("theme-deck")) return "Deck Exclusive";
   if (s.includes("reverse-holo")) return "Reverse Holo";
-  if (s.includes("cosmos-holo")) return "Cosmos Holo";
   if (s.includes("non-holo")) return "Non-Holo";
   if (s.includes("staff")) return "Staff";
   if (s.includes("unlimited")) return "Unlimited";
@@ -127,6 +194,15 @@ export function getVariantBadgeClass(variant?: string): string {
   if (v.includes("shadowless")) return "bg-indigo-100 text-indigo-800 border-indigo-200";
   if (v.includes("master ball")) return "bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200";
   if (v.includes("poké ball") || v.includes("poke ball")) return "bg-rose-100 text-rose-800 border-rose-200";
+  if (v.includes("cracked ice") || v.includes("shattered")) return "bg-cyan-100 text-cyan-800 border-cyan-200";
+  if (v.includes("cosmos") || v.includes("confetti") || v.includes("tinsel") || v.includes("mirror")) {
+    return "bg-violet-100 text-violet-800 border-violet-200";
+  }
+  if (v.includes("crosshatch") || v.includes("water web")) return "bg-teal-100 text-teal-800 border-teal-200";
+  if (v.includes("pokémon center") || v.includes("pokemon center") || v.includes("prerelease") || v.includes("play!") || v.includes("league")) {
+    return "bg-orange-100 text-orange-800 border-orange-200";
+  }
+  if (v.includes("deck exclusive")) return "bg-stone-100 text-stone-700 border-stone-200";
   if (v.includes("reverse")) return "bg-purple-100 text-purple-800 border-purple-200";
   if (v.includes("unlimited")) return "bg-emerald-100 text-emerald-800 border-emerald-200";
   if (v.includes("non-holo")) return "bg-slate-100 text-slate-700 border-slate-200";

@@ -1553,58 +1553,107 @@ export default function KoiCardShopApp() {
                   + Collection
                 </button>
               ) : (
-                <span className="w-10" />
+                <button
+                  onClick={() => openAddModal(detailCard.id)}
+                  className="bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-xs font-bold px-3 py-1.5 rounded-full flex items-center gap-1 transition"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
               )}
             </div>
 
             <div className="p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Kolom Kiri */}
               <div className="lg:col-span-5 space-y-4">
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 flex gap-4 items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const img = upgradeCardImage(detailCard.imageUrl || detailCard.image_url);
-                      if (img) setZoomedImg(img);
-                    }}
-                    className="group relative w-32 h-44 sm:w-28 sm:h-40 rounded-xl bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-400 cursor-zoom-in"
-                    title="Klik untuk memperbesar foto kartu"
-                  >
-                    {(detailCard.imageUrl || detailCard.image_url) ? (
-                      <>
-                        <img src={upgradeCardImage(detailCard.imageUrl || detailCard.image_url)} alt={detailCard.name} className="w-full h-full object-contain transition group-hover:scale-105" />
-                        <span className="absolute bottom-1.5 right-1.5 bg-slate-900/75 text-white p-1 rounded-full">
-                          <ZoomIn className="w-3.5 h-3.5" />
-                        </span>
-                      </>
-                    ) : "TCG"}
-                  </button>
-                  <div className="flex-1 min-w-0 space-y-1.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">{detailCard.tcg || "Pokémon"}</span>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${isDetailJP ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"}`}>
-                        {isDetailJP ? "JP" : "EN"}
-                      </span>
-                      {detailVariant && (
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getVariantBadgeClass(detailVariant)}`}>
-                          {detailVariant}
-                        </span>
+                {(() => {
+                  const colItem =
+                    detailOrigin !== "search"
+                      ? cards.find((item) => item.id === detailCard.id) || detailCard
+                      : null;
+                  const colBuy = Number(colItem?.buyPrice || 0);
+                  const colTarget = Number(colItem?.targetPrice || 0);
+                  const colQty = Number(colItem?.quantity || 0);
+                  const estProfit = colTarget - colBuy;
+                  return (
+                    <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                      <div className="flex gap-4 items-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const img = upgradeCardImage(detailCard.imageUrl || detailCard.image_url);
+                            if (img) setZoomedImg(img);
+                          }}
+                          className="group relative w-32 h-44 sm:w-28 sm:h-40 rounded-xl bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center text-xs font-bold text-slate-400 cursor-zoom-in"
+                          title="Klik untuk memperbesar foto kartu"
+                        >
+                          {(detailCard.imageUrl || detailCard.image_url) ? (
+                            <>
+                              <img src={upgradeCardImage(detailCard.imageUrl || detailCard.image_url)} alt={detailCard.name} className="w-full h-full object-contain transition group-hover:scale-105" />
+                              <span className="absolute bottom-1.5 right-1.5 bg-slate-900/75 text-white p-1 rounded-full">
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </span>
+                            </>
+                          ) : "TCG"}
+                        </button>
+                        <div className="flex-1 min-w-0 space-y-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">{detailCard.tcg || "Pokémon"}</span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${isDetailJP ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"}`}>
+                              {isDetailJP ? "JP" : "EN"}
+                            </span>
+                            {detailVariant && (
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getVariantBadgeClass(detailVariant)}`}>
+                                {detailVariant}
+                              </span>
+                            )}
+                            {colItem && colQty > 0 && (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-slate-900 text-white">
+                                x{colQty} · {colItem.condition || detailGrade}
+                              </span>
+                            )}
+                          </div>
+                          <h2 className="text-base font-extrabold leading-snug">{colItem?.name || detailCard.name}</h2>
+                          <p className="text-xs text-slate-500">
+                            {colItem?.set || detailCard.set || detailCard.set_name || "-"} {(colItem?.number || detailCard.number || detailCard.card_number) ? `· #${colItem?.number || detailCard.number || detailCard.card_number}` : ""}
+                          </p>
+                          {detailOrigin === "search" && (
+                            <button
+                              onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
+                              className="w-full bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold py-2.5 rounded-xl mt-2 transition"
+                            >
+                              + Tambah ke Collection ({detailGrade}{detailVariant ? ` · ${detailVariant}` : ""})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {colItem && (colBuy > 0 || colTarget > 0) && (
+                        <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                              <div className="text-[10px] font-bold uppercase text-slate-500">Harga Modal</div>
+                              <div className="text-sm font-black text-slate-900 mt-0.5">{formatIDR(colBuy)}</div>
+                              {Number(colItem.shippingPerUnit || 0) > 0 && (
+                                <div className="text-[10px] text-slate-400">
+                                  Termasuk ongkir {formatIDR(colItem.shippingPerUnit)}/unit
+                                </div>
+                              )}
+                            </div>
+                            <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-3 py-2">
+                              <div className="text-[10px] font-bold uppercase text-blue-600">Target Jual</div>
+                              <div className="text-sm font-black text-blue-700 mt-0.5">{formatIDR(colTarget)}</div>
+                              {colBuy > 0 && colTarget > 0 && (
+                                <div className={`text-[10px] font-bold ${estProfit >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                                  {estProfit >= 0 ? "+" : ""}{formatIDR(estProfit)} ({Math.round((estProfit / colBuy) * 100)}%)
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       )}
                     </div>
-                    <h2 className="text-base font-extrabold leading-snug">{detailCard.name}</h2>
-                    <p className="text-xs text-slate-500">
-                      {detailCard.set || detailCard.set_name || "-"} {(detailCard.number || detailCard.card_number) ? `· #${detailCard.number || detailCard.card_number}` : ""}
-                    </p>
-                    {detailOrigin === "search" && (
-                      <button
-                        onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
-                        className="w-full bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold py-2.5 rounded-xl mt-2 transition"
-                      >
-                        + Tambah ke Collection ({detailGrade}{detailVariant ? ` · ${detailVariant}` : ""})
-                      </button>
-                    )}
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* Pilihan Varian / Printing (Holo, Non-Holo, Reverse Holo, 1st Edition, Unlimited, dll.) */}
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
