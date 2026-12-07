@@ -11,7 +11,6 @@ import { detectCardLanguage } from "@/lib/card-lang";
 import {
   extractVariantFromName,
   getVariantBadgeClass,
-  QUICK_VARIANT_OPTIONS,
 } from "@/lib/card-variant";
 
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -177,6 +176,7 @@ export default function KoiCardShopApp() {
   const [detailOrigin, setDetailOrigin] = useState<"search" | "collection" | "home">("collection");
   const [detailGrade, setDetailGrade] = useState("RAW");
   const [detailVariant, setDetailVariant] = useState("");
+  const [detailAvailableVariants, setDetailAvailableVariants] = useState<string[]>([]);
   const [detailSource, setDetailSource] = useState("ALL");
   const [detailListMode, setDetailListMode] = useState<"SOLD" | "LISTING">("SOLD");
   const [detailSort, setDetailSort] = useState("NEWEST");
@@ -499,8 +499,23 @@ export default function KoiCardShopApp() {
       const numParam = detailCard.number || detailCard.card_number || "";
       const mKey = `${(detailCard.name || "").toLowerCase()}|${detailVariant.toLowerCase()}|${setParam.toLowerCase()}|${numParam.toLowerCase()}|${detailGrade}|${lang}`;
 
+      const mergeDetectedVariants = (incoming?: string[]) => {
+        if (!Array.isArray(incoming) || incoming.length === 0) return;
+        setDetailAvailableVariants((prev) => {
+          const next = new Set<string>(prev);
+          for (const v of incoming) {
+            if (v) next.add(v);
+          }
+          const arr = Array.from(next);
+          arr.sort((a, b) => (a === "Default" ? -1 : b === "Default" ? 1 : 0));
+          return arr;
+        });
+      };
+
       if (marketRefreshTick === 0 && marketCacheRef.current.has(mKey)) {
-        setMarketData(marketCacheRef.current.get(mKey));
+        const cached = marketCacheRef.current.get(mKey);
+        setMarketData(cached);
+        mergeDetectedVariants(cached?.availableVariants);
         setMarketLoading(false);
         return;
       }
@@ -515,6 +530,7 @@ export default function KoiCardShopApp() {
         if (!cancelled) {
           marketCacheRef.current.set(mKey, json);
           setMarketData(json);
+          mergeDetectedVariants(json?.availableVariants);
         }
       } catch {
         if (!cancelled) setMarketData(null);
@@ -531,10 +547,36 @@ export default function KoiCardShopApp() {
     savedScrollYRef.current = window.scrollY;
     const parsedVar = extractVariantFromName(card?.name || "");
     const initVariant = card?.variant || parsedVar.variant || "";
+
+    // Collect any sibling variants already present in searchResults for this exact card
+    const seededVariants = new Set<string>();
+    if (initVariant) seededVariants.add(initVariant);
+    if (origin === "search" && searchResults.length > 0) {
+      const targetBase = parsedVar.cleanName.toLowerCase();
+      const targetSet = String(card?.set || card?.set_name || "").toLowerCase();
+      const targetNum = String(card?.number || card?.card_number || "").split("/")[0].replace(/^0+/, "").toLowerCase();
+      const targetLang = detectCardLanguage(card);
+      for (const sCard of searchResults) {
+        const sParsed = extractVariantFromName(sCard?.name || "");
+        const sSet = String(sCard?.set || sCard?.set_name || "").toLowerCase();
+        const sNum = String(sCard?.number || sCard?.card_number || "").split("/")[0].replace(/^0+/, "").toLowerCase();
+        if (
+          sParsed.cleanName.toLowerCase() === targetBase &&
+          sSet === targetSet &&
+          sNum === targetNum &&
+          detectCardLanguage(sCard) === targetLang
+        ) {
+          const sVar = sCard?.variant || sParsed.variant || "Default";
+          seededVariants.add(sVar);
+        }
+      }
+    }
+
     setDetailCard(card);
     setDetailOrigin(origin);
     setDetailGrade(initialGrade);
     setDetailVariant(initVariant);
+    setDetailAvailableVariants(Array.from(seededVariants));
     setDetailSource("ALL");
     setDetailListMode("SOLD");
     setChartRange("3M");
@@ -1655,60 +1697,55 @@ export default function KoiCardShopApp() {
                   );
                 })()}
 
-                {/* Pilihan Varian / Printing (Holo, Non-Holo, Reverse Holo, 1st Edition, Unlimited, dll.) */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-bold uppercase text-slate-500">Pilih Varian / Printing</p>
-                    {Array.isArray(marketData?.availableVariants) && marketData.availableVariants.length > 1 && (
-                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                        {marketData.availableVariants.length} varian terdeteksi
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(() => {
-                      const detectedSet = new Set<string>(
-                        Array.isArray(marketData?.availableVariants) ? marketData.availableVariants : []
-                      );
-                      const baseIds = new Set<string>(QUICK_VARIANT_OPTIONS.map((o) => o.id));
-                      const extraOptions: { id: string; label: string }[] = [];
-                      if (detailVariant && !baseIds.has(detailVariant)) {
-                        extraOptions.push({ id: detailVariant, label: detailVariant });
-                        baseIds.add(detailVariant);
-                      }
-                      for (const dv of detectedSet) {
-                        const normalizedId = dv === "Default" ? "" : dv;
-                        if (!baseIds.has(normalizedId)) {
-                          extraOptions.push({ id: normalizedId, label: dv });
-                          baseIds.add(normalizedId);
-                        }
-                      }
-                      const allOptions = [...QUICK_VARIANT_OPTIONS, ...extraOptions];
-                      return allOptions.map((opt) => {
-                        const active = detailVariant === opt.id;
-                        const isDetected = detectedSet.has(opt.id === "" ? "Default" : opt.id);
-                        return (
-                          <button
-                            key={opt.id || "default"}
-                            onClick={() => setDetailVariant(opt.id)}
-                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 ${
-                              active
-                                ? "bg-slate-900 text-white border-slate-900 shadow-sm"
-                                : isDetected
-                                ? "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:border-emerald-400"
-                                : "bg-slate-50 text-slate-600 border-slate-200 hover:border-blue-400"
-                            }`}
-                          >
-                            {isDetected && !active && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                            )}
-                            <span>{opt.label}</span>
-                          </button>
-                        );
-                      });
-                    })()}
-                  </div>
-                </div>
+                {/* Pilihan Varian / Printing — HANYA tampil jika kartu ini benar-benar memiliki lebih dari 1 varian */}
+                {(() => {
+                  const optionMap = new Map<string, string>();
+                  for (const dv of detailAvailableVariants) {
+                    const id = dv === "Default" ? "" : dv;
+                    if (!optionMap.has(id)) optionMap.set(id, dv);
+                  }
+                  if (detailVariant && !optionMap.has(detailVariant)) {
+                    optionMap.set(detailVariant, detailVariant);
+                  }
+                  const variantOptions = Array.from(optionMap.entries()).map(([id, label]) => ({
+                    id,
+                    label,
+                  }));
+
+                  if (variantOptions.length <= 1) return null;
+
+                  return (
+                    <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase text-slate-500">Pilih Varian / Printing</p>
+                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                          {variantOptions.length} varian terdeteksi
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {variantOptions.map((opt) => {
+                          const active = detailVariant === opt.id;
+                          return (
+                            <button
+                              key={opt.id || "default"}
+                              onClick={() => setDetailVariant(opt.id)}
+                              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 ${
+                                active
+                                  ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                                  : "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:border-emerald-400"
+                              }`}
+                            >
+                              {!active && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                              )}
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Pilihan Grade Lengkap: RAW, PSA 10 .. PSA 1 */}
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
