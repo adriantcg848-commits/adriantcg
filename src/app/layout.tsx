@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TCGVault v3.1 — Pokémon, One Piece & Yu-Gi-Oh!",
+  title: "KOI Card Shop — Pokémon, One Piece & Yu-Gi-Oh!",
   description: "Sistem Inventory TCG, Cek Market Median eBay, Batch Ongkir, dan Laporan Keuangan",
 };
 

@@ -11,7 +11,7 @@ if (!SUPABASE_URL || !SUPABASE_KEY) {
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } });
 
 const FETCH_HEADERS = {
-  'User-Agent': 'TCGVaultApp/3.1 (https://tcgvault.vercel.app; contact@tcgvault.app)',
+  'User-Agent': 'KOICardShop/3.1',
   'Accept': 'application/json',
 };
 

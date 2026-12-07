@@ -1686,7 +1686,7 @@ async function fetchTcgplayerData(
       const url = `https://api.pokemontcg.io/v2/cards?q=${encodeURIComponent(
         luceneParts.join(" ")
       )}&pageSize=10`;
-      const headers: Record<string, string> = { "User-Agent": "TCGVault/3.1" };
+      const headers: Record<string, string> = { "User-Agent": "KOICardShop/3.1" };
       if (process.env.POKEMONTCG_API_KEY) {
         headers["X-Api-Key"] = process.env.POKEMONTCG_API_KEY;
       }

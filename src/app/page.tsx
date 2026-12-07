@@ -139,7 +139,7 @@ function cleanOrphanedTransactions(nextCards: any[], nextSales: any[], nextTx: a
   });
 }
 
-export default function TCGVaultApp() {
+export default function KoiCardShopApp() {
   const [cards, setCards] = useState<any[]>([]);
   const [sales, setSales] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
@@ -802,7 +802,7 @@ export default function TCGVaultApp() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `TCGVault-${type}-${CURRENT_MONTH}.xlsx`;
+    a.download = `KOI-Card-Shop-${type}-${CURRENT_MONTH}.xlsx`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -1217,8 +1217,8 @@ export default function TCGVaultApp() {
               <TrendingUp className="w-5 h-5 text-white" />
             </div>
             <div className="text-left leading-none">
-              <span className="text-lg font-black tracking-tight text-blue-600">TCG</span>
-              <span className="text-lg font-black tracking-wider text-emerald-500">VAULT</span>
+              <span className="text-lg font-black tracking-tight text-blue-600">KOI </span>
+              <span className="text-lg font-black tracking-wide text-emerald-500">Card Shop</span>
             </div>
           </button>
 
@@ -1263,8 +1263,8 @@ export default function TCGVaultApp() {
                   <TrendingUp className="w-6 h-6 text-white" />
                 </div>
                 <div className="leading-none">
-                  <div className="text-2xl font-black tracking-tight text-blue-600">TCG</div>
-                  <div className="text-lg font-black tracking-widest text-emerald-500 -mt-0.5">VAULT</div>
+                  <div className="text-2xl font-black tracking-tight text-blue-600">KOI</div>
+                  <div className="text-base font-black tracking-tight text-emerald-500 -mt-0.5">Card Shop</div>
                 </div>
               </div>
 

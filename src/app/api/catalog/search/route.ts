@@ -591,7 +591,7 @@ async function searchTCGdex(
     const responses = await Promise.allSettled(
       endpoints.map((url) =>
         fetch(url, {
-          headers: { "User-Agent": "TCGVault/3.1" },
+          headers: { "User-Agent": "KOICardShop/3.1" },
           signal: AbortSignal.timeout(6500),
         }).then((r) => (r.ok ? r.json() : []))
       )
@@ -698,7 +698,7 @@ async function searchPokemonTCGEn(q: string): Promise<CatalogCard[]> {
       lucene
     )}&pageSize=60&orderBy=-set.releaseDate`;
 
-    const headers: Record<string, string> = { "User-Agent": "TCGVault/3.1" };
+    const headers: Record<string, string> = { "User-Agent": "KOICardShop/3.1" };
     if (process.env.POKEMONTCG_API_KEY) {
       headers["X-Api-Key"] = process.env.POKEMONTCG_API_KEY;
     }
@@ -767,7 +767,7 @@ async function getOnePieceCatalog(): Promise<Record<string, unknown>[]> {
   const results = await Promise.allSettled(
     endpoints.map((ep) =>
       fetch(ep, {
-        headers: { "User-Agent": "TCGVault/3.1" },
+        headers: { "User-Agent": "KOICardShop/3.1" },
         signal: AbortSignal.timeout(6500),
       }).then((r) => (r.ok ? r.json() : []))
     )
@@ -838,7 +838,7 @@ async function searchYugioh(
       : `https://db.ygoprodeck.com/api/v7/cardinfo.php?fname=${encodeURIComponent(trimmed)}&num=60&offset=0`;
 
     const res = await fetch(url, {
-      headers: { "User-Agent": "TCGVault/3.1" },
+      headers: { "User-Agent": "KOICardShop/3.1" },
       signal: AbortSignal.timeout(6500),
     });
     if (!res.ok) return [];

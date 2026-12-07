@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
   return new NextResponse(buffer, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="TCGVault-${type}-${period || "all"}.xlsx"`,
+      "Content-Disposition": `attachment; filename="KOI-Card-Shop-${type}-${period || "all"}.xlsx"`,
     },
   });
 }
