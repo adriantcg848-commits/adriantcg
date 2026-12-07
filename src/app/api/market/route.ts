@@ -379,7 +379,13 @@ function translateJpNameToEn(rawName: string): {
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
-    .filter((t) => t.length >= 3 && !stopTokens.has(t) && !/^\d+$/.test(t));
+    .filter(
+      (t) =>
+        t.length >= 3 &&
+        !stopTokens.has(t) &&
+        !/^\d+$/.test(t) &&
+        !/^(?:sv-p|s-p|sm-p|xy-p|bw-p|dpt-p|dp-p|pcg-p|adv-p|l-p|\d+[a-z-]*)$/i.test(t)
+    );
 
   // Derive JP name if input was English
   let jpDerived = rawName;
@@ -446,6 +452,105 @@ function buildEbayQuery(
   return parts.filter(Boolean).join(" ").trim();
 }
 
+const JP_PROMO_CODE_RX =
+  /^(SV-P|S-P|SM-P|XY-P|BW-P|DPt-P|DP-P|PCG-P|ADV-P|L-P|P)$/i;
+const CARD_FORM_TOKENS = [
+  "ex",
+  "gx",
+  "vmax",
+  "vstar",
+  "v-union",
+  "v",
+  "break",
+  "prime",
+  "radiant",
+  "shining",
+] as const;
+
+function extractPromoCode(cardNumber: string, setName = ""): string {
+  const parts = cleanNumber(cardNumber).split("/");
+  const denom = (parts[1] || "").trim();
+  if (denom && JP_PROMO_CODE_RX.test(denom)) return denom.toUpperCase();
+  const setCode = extractSetCode(setName);
+  if (setCode && JP_PROMO_CODE_RX.test(setCode)) return setCode.toUpperCase();
+  return "";
+}
+
+function extractCardFormTokens(cardName: string): Set<string> {
+  const norm = normalizeWidth(cardName || "")
+    .toLowerCase()
+    .replace(/lv\.?\s*x\b/g, " lvx ")
+    .replace(/[^a-z0-9-]+/g, " ");
+  const words = norm.split(/\s+/).filter(Boolean);
+  const found = new Set<string>();
+  for (const w of words) {
+    if (w === "lvx") {
+      found.add("lvx");
+      continue;
+    }
+    for (const form of CARD_FORM_TOKENS) {
+      if (w === form || w.endsWith(`-${form}`)) {
+        found.add(form);
+      }
+    }
+  }
+  return found;
+}
+
+function hasCardFormMismatch(
+  listingTitle: string,
+  coreTokens: string[],
+  rawCardName: string
+): boolean {
+  const targetForms = extractCardFormTokens(rawCardName);
+  const titleLower = normalizeWidth(listingTitle || "").toLowerCase();
+  const subjectTokens = coreTokens.filter(
+    (t) =>
+      t.length >= 3 &&
+      !CARD_FORM_TOKENS.includes(t as (typeof CARD_FORM_TOKENS)[number])
+  );
+  if (subjectTokens.length === 0) return false;
+
+  // Reject conflicting card mechanics right after the character name
+  // (e.g. target "Pikachu" must reject "Pikachu ex", "Pikachu-EX", "Pikachu VMAX", "Pikachu GX"
+  // while still allowing condition grades like "Pikachu 227/S-P EX+")
+  const suffixForms = ["ex", "gx", "vmax", "vstar", "v-union", "v", "break", "prime"];
+  for (const subj of subjectTokens) {
+    const escapedSubj = subj.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    for (const form of suffixForms) {
+      if (targetForms.has(form)) continue;
+      if (
+        form === "v" &&
+        (targetForms.has("vmax") ||
+          targetForms.has("vstar") ||
+          targetForms.has("v-union"))
+      ) {
+        continue;
+      }
+      const rx = new RegExp(`\\b${escapedSubj}[\\s\\-]+${form}(?![a-z0-9])`, "i");
+      if (rx.test(titleLower)) return true;
+    }
+    if (!targetForms.has("lvx")) {
+      const lvxRx = new RegExp(
+        `\\b${escapedSubj}[\\s\\-]+lv\\.?\\s*x(?![a-z0-9])`,
+        "i"
+      );
+      if (lvxRx.test(titleLower)) return true;
+    }
+  }
+
+  for (const prefixForm of ["radiant", "shining"] as const) {
+    if (targetForms.has(prefixForm)) continue;
+    for (const subj of subjectTokens) {
+      const escapedSubj = subj.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rx = new RegExp(`\\b${prefixForm}[\\s\\-]+${escapedSubj}\\b`, "i");
+      if (rx.test(titleLower)) return true;
+    }
+  }
+
+  return false;
+}
+
 function checkCardNumberMatch(
   text: string,
   cardNumber: string
@@ -458,31 +563,64 @@ function checkCardNumberMatch(
   const shortNum = (rawShort || "").replace(/^0+/, "") || rawShort;
   if (!shortNum) return "UNKNOWN";
 
-  // Check if text has explicit fraction card numbers like 093/187 or 217/187
-  const fracMatches = [...normText.matchAll(/\b0*(\d{1,4})\s*\/\s*0*(\d{1,4}|[A-Za-z0-9-]{2,6})\b/g)];
+  const targetTotal = (rawTotal || "").replace(/^0+/, "").toLowerCase();
+  const targetPromo =
+    rawTotal && JP_PROMO_CODE_RX.test(rawTotal) ? rawTotal.toLowerCase() : "";
+  const escapedShort = shortNum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  // Promo-specific exact & conflict checks (e.g. 227/S-P vs 227/SM-P vs 227/SV-P vs 227/742)
+  if (targetPromo) {
+    const promoPattern = targetPromo
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/-/g, "-?");
+    const exactPromoRx = new RegExp(
+      `(?:^|[^0-9/])#?0*${escapedShort}[\\s/\\-]*${promoPattern}(?![a-z0-9])`,
+      "i"
+    );
+    if (exactPromoRx.test(normText)) return "EXACT";
+
+    // Reject if listing explicitly cites a DIFFERENT promo series (e.g. SM-P or SV-P when target is S-P)
+    const otherPromos = [
+      ...normText.matchAll(/\b(SV-P|SM-P|XY-P|BW-P|S-P|DPt-P|DP-P|PCG-P|ADV-P|L-P)\b/gi),
+    ].map((m) => m[1].toLowerCase());
+    if (otherPromos.length > 0 && !otherPromos.includes(targetPromo)) {
+      return "CONFLICT";
+    }
+  }
+
+  // Check if text has explicit fraction card numbers like 093/187, 227/742, or 227/S-P
+  const fracMatches = [
+    ...normText.matchAll(/\b0*(\d{1,4})\s*\/\s*0*(\d{1,4}|[A-Za-z]{1,4}-?[A-Za-z0-9]{1,4})\b/g),
+  ];
   if (fracMatches.length > 0) {
     const exactFrac = fracMatches.some((m) => {
       const mShort = m[1].replace(/^0+/, "") || m[1];
       const mTotal = m[2].replace(/^0+/, "").toLowerCase();
-      const targetTotal = (rawTotal || "").replace(/^0+/, "").toLowerCase();
       if (mShort !== shortNum) return false;
-      if (targetTotal && mTotal && targetTotal !== mTotal) return false;
+      if (targetTotal && mTotal) {
+        const mCompact = mTotal.replace(/-/g, "");
+        const tCompact = targetTotal.replace(/-/g, "");
+        if (mTotal !== targetTotal && mCompact !== tCompact) return false;
+      }
       return true;
     });
     if (exactFrac) return "EXACT";
 
-    const shortMatchesAnyFrac = fracMatches.some((m) => {
-      const mShort = m[1].replace(/^0+/, "") || m[1];
-      return mShort === shortNum;
-    });
-    if (shortMatchesAnyFrac) return "MATCH";
+    // Only allow numerator-only fallback when the target card itself has NO denominator.
+    // If BOTH target (e.g. 227/S-P) AND listing (e.g. 227/742) specify different denominators, it's a CONFLICT!
+    if (!targetTotal) {
+      const shortMatchesAnyFrac = fracMatches.some((m) => {
+        const mShort = m[1].replace(/^0+/, "") || m[1];
+        return mShort === shortNum;
+      });
+      if (shortMatchesAnyFrac) return "MATCH";
+    }
 
-    // The listing clearly specifies a DIFFERENT card number fraction (e.g. 093/187 instead of 217/187)
+    // The listing clearly specifies a DIFFERENT card number fraction (e.g. 227/742 instead of 227/S-P)
     return "CONFLICT";
   }
 
   // Standalone number check (avoid matching years like 2024 or PSA 10)
-  const escapedShort = shortNum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const standaloneRx = new RegExp(`(?:^|[^0-9/])#?0*${escapedShort}(?:\\/|[\\s\\-]|$)`);
   if (standaloneRx.test(normText)) return "MATCH";
 
@@ -497,7 +635,8 @@ function matchesCardIdentityAndGrade(
   coreTokens: string[],
   rawJpName: string,
   cardNumber: string,
-  targetSet = ""
+  targetSet = "",
+  rawCardName = ""
 ): boolean {
   const normTitle = normalizeWidth(title || "");
   const normCombined = normalizeWidth(`${title || ""} ${extraMeta || ""}`);
@@ -507,6 +646,11 @@ function matchesCardIdentityAndGrade(
 
   // Reject conflicting card numbers immediately
   if (checkCardNumberMatch(normTitle, cardNumber) === "CONFLICT") {
+    return false;
+  }
+
+  // Reject conflicting card forms (e.g. "Pikachu ex" leaking into plain "Pikachu")
+  if (hasCardFormMismatch(normTitle, coreTokens, rawCardName || rawJpName)) {
     return false;
   }
 
@@ -548,13 +692,22 @@ function filterByCardNumberStrict(
   const cleanNum = cleanNumber(number);
   if (!cleanNum) return items;
 
+  const isPromoNum = Boolean(extractPromoCode(cleanNum));
   const nonConflict = items.filter(
     (item) => checkCardNumberMatch(item.title, cleanNum) !== "CONFLICT"
+  );
+  const exactItems = nonConflict.filter(
+    (item) => checkCardNumberMatch(item.title, cleanNum) === "EXACT"
   );
   const exactOrMatch = nonConflict.filter((item) => {
     const status = checkCardNumberMatch(item.title, cleanNum);
     return status === "EXACT" || status === "MATCH";
   });
+
+  // For promo cards (e.g. 227/S-P), strictly prefer EXACT matches when available so un-suffixed #227 cards don't leak in
+  if (isPromoNum && exactItems.length > 0) {
+    return exactItems;
+  }
 
   // Prefer exact/matched card numbers; only use non-conflicting fallback if no titles included numbers
   return exactOrMatch.length > 0 ? exactOrMatch : nonConflict;
@@ -756,7 +909,8 @@ async function fetchSerpApiEbayListings(
   rawJpName: string,
   cardNumber: string,
   setName: string,
-  usdToIdr: number
+  usdToIdr: number,
+  rawCardName = ""
 ): Promise<{
   listings: HistoryItem[];
   soldFromSerp: HistoryItem[];
@@ -877,7 +1031,8 @@ async function fetchSerpApiEbayListings(
             coreTokens,
             rawJpName,
             cardNumber,
-            setName
+            setName,
+            rawCardName
           )
         ) {
           continue;
@@ -988,7 +1143,8 @@ async function fetchDirectEbaySoldHtml(
   rawJpName: string,
   cardNumber: string,
   setName: string,
-  usdToIdr: number
+  usdToIdr: number,
+  rawCardName = ""
 ): Promise<HistoryItem[]> {
   try {
     const res = await fetch(ebaySoldUrl, {
@@ -1048,7 +1204,8 @@ async function fetchDirectEbaySoldHtml(
           coreTokens,
           rawJpName,
           cardNumber,
-          setName
+          setName,
+          rawCardName
         )
       ) {
         continue;
@@ -1843,7 +2000,8 @@ function selectBestPriceChartingUrl(
   coreTokens: string[],
   cardNumber: string,
   setName: string,
-  variantTokens: string[] = []
+  variantTokens: string[] = [],
+  rawCardName = ""
 ): string | null {
   const matches = [
     ...html.matchAll(/href=["'](https:\/\/www\.pricecharting\.com\/game\/[^"']+|\/game\/[^"']+)["']/gi),
@@ -1852,6 +2010,10 @@ function selectBestPriceChartingUrl(
 
   const cleanNum = cleanNumber(cardNumber);
   const shortNum = (cleanNum.split("/")[0] || "").replace(/^0+/, "");
+  const promoCode = extractPromoCode(cleanNum, setName).toLowerCase();
+  const isPromo = Boolean(promoCode) || /\bpromos?\b/i.test(setName || "");
+  const targetForms = extractCardFormTokens(rawCardName);
+
   const importantTwoLetter = new Set(["ex", "gx", "xy", "bw", "dp", "sv", "sm", "op"]);
   const setTokens = (setName || "")
     .toLowerCase()
@@ -1886,6 +2048,8 @@ function selectBestPriceChartingUrl(
     // Skip non-card console pages (must have at least 2 segments after /game/)
     const pathParts = slug.split("/game/")[1]?.split("/").filter(Boolean) || [];
     if (pathParts.length < 2) continue;
+    const setSlug = pathParts[0] || "";
+    const cardSlug = pathParts[pathParts.length - 1] || "";
 
     let score = 0;
     const isJpSlug = slug.includes("-japanese-") || slug.includes("japanese-");
@@ -1897,16 +2061,67 @@ function selectBestPriceChartingUrl(
     }
 
     // Core card name token match in URL slug
-    const nameHits = coreTokens.filter((t) => slug.includes(t)).length;
+    const nameHits = coreTokens.filter((t) => cardSlug.includes(t) || slug.includes(t)).length;
     score += nameHits * 45;
     if (coreTokens.length > 0 && nameHits === 0) score -= 120;
 
-    // Card number match in slug (e.g. "-217", "-6", or "-op05-119")
+    // Promo set alignment (e.g. S-P promos belong under pokemon-japanese-promo, NOT start-deck-100!)
+    const isPromoSlug = setSlug.includes("promo");
+    if (isPromo) {
+      score += isPromoSlug ? 100 : -120;
+    } else if (isPromoSlug) {
+      score -= 60;
+    }
+
+    // Card number match in slug (supports both standard "-217" and promo "-227s-p" / "-227-s-p" / "-227sp")
     if (shortNum) {
       const escapedShort = shortNum.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const numRx = new RegExp(`(?:-|/)0*${escapedShort}(?:-|$)`);
-      if (numRx.test(slug)) score += 110;
-      else score -= 40;
+      if (promoCode) {
+        const promoPat = promoCode
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/-/g, "-?");
+        const exactPromoSlugRx = new RegExp(`(?:-|/)0*${escapedShort}-?${promoPat}(?:-|$)`);
+        if (exactPromoSlugRx.test(cardSlug)) {
+          score += 220;
+        } else {
+          // Detect conflicting promo series in slug (e.g. 227sm-p or 227sv-p when target is 227/S-P)
+          const otherPromoInSlug = cardSlug.match(
+            new RegExp(`(?:-|/)0*${escapedShort}-?(sv-?p|sm-?p|xy-?p|bw-?p|s-?p|dpt-?p|dp-?p|pcg-?p|adv-?p|l-?p)(?:-|$)`)
+          );
+          if (otherPromoInSlug) {
+            score -= 350;
+          } else {
+            const plainNumRx = new RegExp(`(?:-|/)0*${escapedShort}(?:-|$)`);
+            score += plainNumRx.test(cardSlug) ? -20 : -80;
+          }
+        }
+      } else {
+        const numRx = new RegExp(`(?:-|/)0*${escapedShort}(?:-|$)`);
+        if (numRx.test(cardSlug)) score += 110;
+        else score -= 40;
+      }
+    }
+
+    // Card form/mechanic alignment on cardSlug (prevents "pikachu-ex-227" from matching plain "Pikachu"!)
+    if (rawCardName) {
+      const slugParts = cardSlug.split("-").filter(Boolean);
+      const slugHasForm = (f: string) => {
+        if (f === "lvx") return cardSlug.includes("lv-x") || cardSlug.includes("lvx");
+        if (f === "v-union") return cardSlug.includes("v-union");
+        return slugParts.includes(f);
+      };
+      for (const form of ["ex", "gx", "vmax", "vstar", "v-union", "v", "break", "prime", "radiant", "shining", "lvx"]) {
+        const inTarget = targetForms.has(form);
+        const inSlug = slugHasForm(form);
+        if (
+          form === "v" &&
+          (targetForms.has("vmax") || targetForms.has("vstar") || targetForms.has("v-union"))
+        ) {
+          continue;
+        }
+        if (inSlug && !inTarget) score -= 240;
+        else if (inTarget && !inSlug) score -= 180;
+      }
     }
 
     // Set name keyword match (higher weight so broad fallback queries still pick the exact right set!)
@@ -1984,6 +2199,9 @@ function parsePriceChartingTable(
 
     // Reject conflicting card number if listing specifies another card's fraction
     if (checkCardNumberMatch(title, cardNumber) === "CONFLICT") continue;
+
+    // Reject conflicting card form (e.g. "Pikachu ex" leaking into plain "Pikachu")
+    if (hasCardFormMismatch(title, coreTokens, rawJpName)) continue;
 
     // Strict RAW vs Graded check on PriceCharting rows!
     // - For RAW: strictly drop ANY graded slab that leaked into PriceCharting's ungraded tab
@@ -2234,12 +2452,14 @@ async function fetchPriceChartingData(
 
     const cleanSet = setName
       .replace(/\((?:ocg\s*)?jp\)/gi, "")
-      .replace(/^[A-Za-z0-9]{1,5}\s*:\s*/i, "")
+      .replace(/^[A-Za-z0-9-]{1,6}\s*:\s*/i, "")
       .replace(/^SM\s*-\s*/i, "")
       .replace(/[:&/()]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
 
+    const promoCode = extractPromoCode(cleanNum, setName);
+    const isPromo = Boolean(promoCode) || /\bpromos?\b/i.test(setName || "");
     const setWords = cleanSet.split(/\s+/).filter((w) => w && !/^\d+$/.test(w));
     const shortSet = setWords.slice(0, 3).join(" ");
     const langWord = lang === "JP" ? "Japanese" : "";
@@ -2251,18 +2471,32 @@ async function fetchPriceChartingData(
       .filter((t) => t.length >= 3 && !["holo", "card", "pokemon", "the", "and"].includes(t));
     const effectiveCoreTokens = baseNameTokens.length > 0 ? baseNameTokens : coreTokens;
 
-    // 3-step fast query waterfall for PriceCharting (strict AND search)
+    // Smart query waterfall for PriceCharting (promo cards query full number like "227/S-P" + "Promo" first!)
     const queryCandidates = Array.from(
       new Set(
-        [
-          [pcBaseName, shortNum || cleanNum, langWord, cleanSet].filter(Boolean).join(" ").trim(),
-          shortSet && pcSimpleName
-            ? [pcSimpleName, shortNum || cleanNum, langWord, shortSet].filter(Boolean).join(" ").trim()
-            : "",
-          pcSimpleName
-            ? [pcSimpleName, shortNum || cleanNum, langWord].filter(Boolean).join(" ").trim()
-            : "",
-        ].filter(Boolean)
+        (isPromo
+          ? [
+              [pcBaseName, cleanNum, langWord, "Promo"].filter(Boolean).join(" ").trim(),
+              [pcSimpleName || pcBaseName, cleanNum, langWord].filter(Boolean).join(" ").trim(),
+              [pcSimpleName || pcBaseName, shortNum || cleanNum, langWord, "Promo"]
+                .filter(Boolean)
+                .join(" ")
+                .trim(),
+              [pcSimpleName || pcBaseName, shortNum || cleanNum, langWord]
+                .filter(Boolean)
+                .join(" ")
+                .trim(),
+            ]
+          : [
+              [pcBaseName, shortNum || cleanNum, langWord, cleanSet].filter(Boolean).join(" ").trim(),
+              shortSet && pcSimpleName
+                ? [pcSimpleName, shortNum || cleanNum, langWord, shortSet].filter(Boolean).join(" ").trim()
+                : "",
+              pcSimpleName
+                ? [pcSimpleName, shortNum || cleanNum, langWord].filter(Boolean).join(" ").trim()
+                : "",
+            ]
+        ).filter(Boolean)
       )
     );
 
@@ -2285,8 +2519,26 @@ async function fetchPriceChartingData(
       const sHtml = await sRes.text();
 
       if (sHtml.includes('id="used_price"') || sHtml.includes("completed-auctions")) {
-        productHtml = sHtml;
-        break;
+        const canonM =
+          sHtml.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
+          sHtml.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
+        const canonUrl = canonM?.[1] || "";
+        if (
+          !canonUrl ||
+          selectBestPriceChartingUrl(
+            `href="${canonUrl}"`,
+            lang,
+            effectiveCoreTokens,
+            cleanNum,
+            setName,
+            variantTokens,
+            name
+          )
+        ) {
+          productHtml = sHtml;
+          break;
+        }
+        continue;
       }
 
       const prodUrl = selectBestPriceChartingUrl(
@@ -2295,7 +2547,8 @@ async function fetchPriceChartingData(
         effectiveCoreTokens,
         cleanNum,
         setName,
-        variantTokens
+        variantTokens,
+        name
       );
       if (!prodUrl) continue;
 
@@ -2316,9 +2569,9 @@ async function fetchPriceChartingData(
         const gQuery = [
           "site:pricecharting.com/game/",
           pcSimpleName || pcBaseName,
-          shortNum || cleanNum,
+          isPromo ? cleanNum : shortNum || cleanNum,
           langWord,
-          shortSet,
+          isPromo ? "Promo" : shortSet,
         ]
           .filter(Boolean)
           .join(" ");
@@ -2346,7 +2599,8 @@ async function fetchPriceChartingData(
             effectiveCoreTokens,
             cleanNum,
             setName,
-            variantTokens
+            variantTokens,
+            name
           );
           if (prodUrl) {
             const pRes = await fetch(prodUrl, {
@@ -2579,8 +2833,8 @@ export async function GET(req: NextRequest) {
   const rawPriceParam = Number(searchParams.get("rawPrice") || 0);
   const forceRefresh = searchParams.get("refresh") === "1";
 
-  // Bumped cache version to v29 so Jumbo/Oversized & Metal cards no longer get filtered out by JUNK_LOT_REGEX
-  const cacheKey = `v29|${name.toLowerCase()}|${setName.toLowerCase()}|${number.toLowerCase()}|${lang}|${grade.toUpperCase()}`;
+  // Bumped cache version to v30 for strict promo number (S-P/SM-P/SV-P), fraction denominator, and card form (ex/V/GX) matching
+  const cacheKey = `v30|${name.toLowerCase()}|${setName.toLowerCase()}|${number.toLowerCase()}|${lang}|${grade.toUpperCase()}`;
   const supabase = getSupabase();
 
   if (supabase && !forceRefresh) {
@@ -2645,7 +2899,8 @@ export async function GET(req: NextRequest) {
         jpName,
         number,
         setName,
-        usdToIdr
+        usdToIdr,
+        name
       ),
       fetchDirectEbaySoldHtml(
         ebaySearchUrl,
@@ -2655,7 +2910,8 @@ export async function GET(req: NextRequest) {
         jpName,
         number,
         setName,
-        usdToIdr
+        usdToIdr,
+        name
       ),
       fetchPriceChartingData(
         name,
