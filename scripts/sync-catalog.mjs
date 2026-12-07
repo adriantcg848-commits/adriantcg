@@ -98,33 +98,125 @@ async function syncCategoryTCGCSV(source, usdRate) {
           const prodJson = await prodRes.json();
           const priceJson = priceRes.ok ? await priceRes.json() : { results: [] };
 
-          const priceMap = new Map();
+          function mapSubType(rawSubType) {
+            const s = String(rawSubType || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+            if (!s) return '';
+            if (s.includes('master ball')) return 'Master Ball';
+            if (s.includes('poke ball') || s.includes('poké ball')) return 'Poké Ball';
+            if (s.includes('shadowless')) return 'Shadowless';
+            if (s.includes('cosmos')) return 'Cosmos Holo';
+            if (s.includes('staff')) return 'Staff';
+            if (s.includes('1st edition') || s.includes('first edition')) {
+              if (s.includes('holo')) return '1st Edition Holo';
+              if (s.includes('normal') || s.includes('non holo')) return '1st Edition Non-Holo';
+              return '1st Edition';
+            }
+            if (s.includes('unlimited')) {
+              if (s.includes('holo')) return 'Unlimited Holo';
+              if (s.includes('normal') || s.includes('non holo')) return 'Unlimited Non-Holo';
+              return 'Unlimited';
+            }
+            if (s.includes('reverse')) return 'Reverse Holo';
+            if (s.includes('non holo') || s === 'normal') return 'Non-Holo';
+            if (s.includes('holo')) return 'Holo';
+            return '';
+          }
+
+          // Group all printing variants per productId (e.g. Holo, Non-Holo, Reverse Holo, 1st Edition, Unlimited)
+          const variantPriceMap = new Map();
           for (const p of priceJson.results || []) {
-            const mp = Number(p.marketPrice || p.midPrice || 0);
-            if (mp > 0 && (!priceMap.has(p.productId) || mp > priceMap.get(p.productId))) {
-              priceMap.set(p.productId, mp);
+            const mp = Number(p.marketPrice || p.midPrice || p.lowPrice || 0);
+            const label = mapSubType(p.subTypeName);
+            if (!variantPriceMap.has(p.productId)) {
+              variantPriceMap.set(p.productId, new Map());
+            }
+            const subMap = variantPriceMap.get(p.productId);
+            const prev = subMap.get(label) || 0;
+            if (mp > prev || !subMap.has(label)) {
+              subMap.set(label, mp);
             }
           }
 
-          const rows = (prodJson.results || [])
-            .filter((p) => p.name)
-            .map((p) => {
-              const numObj = (p.extendedData || []).find((d) => d.name === 'Number');
-              const usd = priceMap.get(p.productId) || 0;
-              return {
+          const rows = [];
+          for (const p of prodJson.results || []) {
+            if (!p.name) continue;
+            const numObj = (p.extendedData || []).find((d) => d.name === 'Number');
+            const cardNum = numObj?.value || '';
+            const subMap = variantPriceMap.get(p.productId);
+            const rawEntries = subMap
+              ? Array.from(subMap.entries()).filter(([, mp]) => mp > 0)
+              : [];
+
+            // Simplify redundant labels when a product only has 1st Ed Holo (no 1st Ed Non-Holo) etc.
+            const has1stHolo = rawEntries.some(([k]) => k === '1st Edition Holo');
+            const has1stNonHolo = rawEntries.some(([k]) => k === '1st Edition Non-Holo');
+            const hasUnlHolo = rawEntries.some(([k]) => k === 'Unlimited Holo');
+            const hasUnlNonHolo = rawEntries.some(([k]) => k === 'Unlimited Non-Holo');
+
+            const normalizedEntries = rawEntries.map(([label, mp]) => {
+              let cleanLabel = label;
+              if (label === '1st Edition Holo' && !has1stNonHolo) cleanLabel = '1st Edition';
+              if (label === '1st Edition Non-Holo' && !has1stHolo) cleanLabel = '1st Edition';
+              if (label === 'Unlimited Holo' && !hasUnlNonHolo) cleanLabel = 'Unlimited';
+              if (label === 'Unlimited Non-Holo' && !hasUnlHolo) cleanLabel = 'Unlimited';
+              return [cleanLabel, mp];
+            });
+
+            // Deduplicate after simplification
+            const dedupedVariants = new Map();
+            for (const [label, mp] of normalizedEntries) {
+              const prev = dedupedVariants.get(label) || 0;
+              if (mp > prev) dedupedVariants.set(label, mp);
+            }
+
+            const variantList = Array.from(dedupedVariants.entries()).sort((a, b) => b[1] - a[1]);
+            const hasMultiVariants = variantList.length > 1;
+            const nowIso = new Date().toISOString();
+
+            if (!hasMultiVariants) {
+              const singleLabel = variantList[0]?.[0] || '';
+              const usd = variantList[0]?.[1] || 0;
+              const keepSingleSuffix =
+                singleLabel &&
+                !['Holo', 'Non-Holo'].includes(singleLabel) &&
+                !p.name.toLowerCase().includes(singleLabel.toLowerCase());
+              rows.push({
                 game: source.game,
                 tcgcsv_category_id: source.categoryId,
                 tcgcsv_group_id: grp.groupId,
                 tcgcsv_product_id: p.productId,
-                name: p.name,
+                name: keepSingleSuffix ? `${p.name} (${singleLabel})` : p.name,
                 set_name: grp.name,
-                card_number: numObj?.value || '',
+                card_number: cardNum,
                 image_url: p.imageUrl || '',
                 market_price_usd: usd,
                 market_price_idr: Math.round(usd * usdRate),
-                updated_at: new Date().toISOString(),
-              };
-            });
+                updated_at: nowIso,
+              });
+            } else {
+              variantList.forEach(([label, usd], idx) => {
+                const alreadyNamed =
+                  label && p.name.toLowerCase().includes(label.toLowerCase());
+                const finalName = label && !alreadyNamed ? `${p.name} (${label})` : p.name;
+                // Primary variant keeps p.productId so old single-row entries get updated cleanly
+                const prodId =
+                  idx === 0 ? p.productId : stableId(`${p.productId}::${label}`);
+                rows.push({
+                  game: source.game,
+                  tcgcsv_category_id: source.categoryId,
+                  tcgcsv_group_id: grp.groupId,
+                  tcgcsv_product_id: prodId,
+                  name: finalName,
+                  set_name: grp.name,
+                  card_number: cardNum,
+                  image_url: p.imageUrl || '',
+                  market_price_usd: usd,
+                  market_price_idr: Math.round(usd * usdRate),
+                  updated_at: nowIso,
+                });
+              });
+            }
+          }
 
           const saved = await upsertChunks(rows, grp.name);
           totalInserted += saved;

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import {
+  detectVariantFromPriceChartingSlug,
+  extractVariantFromName,
+  normalizeVariantKey,
+} from "@/lib/card-variant";
 
 export const dynamic = "force-dynamic";
 
@@ -428,13 +433,38 @@ function buildEbayQuery(
   name: string,
   number: string,
   grade: string,
-  lang: string
+  lang: string,
+  variant = ""
 ): string {
   const baseName = cleanCardName(name, number);
   const cleanNum = cleanNumber(number);
   const parsed = parseTargetGrade(grade);
   const parts: string[] = [baseName];
   if (cleanNum) parts.push(cleanNum);
+
+  const vLower = (variant || "").toLowerCase();
+  if (vLower.includes("1st edition")) {
+    parts.push('"1st Edition"');
+    if (vLower.includes("non-holo")) parts.push('"Non Holo"');
+  } else if (vLower.includes("shadowless")) {
+    parts.push("Shadowless", '-"1st Edition"');
+  } else if (vLower.includes("master ball")) {
+    parts.push('"Master Ball"');
+  } else if (vLower.includes("poké ball") || vLower.includes("poke ball")) {
+    parts.push('"Poke Ball"', '-"Master Ball"');
+  } else if (vLower.includes("reverse")) {
+    parts.push('"Reverse Holo"');
+  } else if (vLower.includes("cosmos")) {
+    parts.push('"Cosmos Holo"');
+  } else if (vLower.includes("staff")) {
+    parts.push("Staff");
+  } else if (vLower.includes("unlimited")) {
+    parts.push('-"1st Edition"', "-Shadowless", '-"Reverse Holo"');
+  } else if (vLower === "non-holo") {
+    parts.push('"Non Holo"', '-"Reverse Holo"');
+  } else if (vLower === "holo") {
+    parts.push('-"Reverse Holo"', '-"Non Holo"');
+  }
 
   if (lang === "JP") {
     parts.push("Japanese");
@@ -450,6 +480,66 @@ function buildEbayQuery(
   }
 
   return parts.filter(Boolean).join(" ").trim();
+}
+
+function hasVariantTitleMismatch(title: string, variant = ""): boolean {
+  const v = (variant || "").trim().toLowerCase();
+  if (!v) return false;
+
+  const t = normalizeWidth(title || "").toLowerCase();
+  const is1stEd = /\b(?:1st|first)\s*ed(?:ition)?\b/i.test(t);
+  const isShadowless = /\bshadowless\b/i.test(t);
+  const isReverse = /\breverse\s*holo(?:foil)?\b|\brev(?:erse)?\s*holo\b/i.test(t);
+  const isNonHolo = /\bnon[\s-]*holo\b/i.test(t);
+  const isMasterBall = /\bmaster\s*ball\b/i.test(t);
+  const isPokeBall = /\bpok[eé]\s*ball\b/i.test(t);
+
+  if (v.includes("1st edition")) {
+    if (/\bunlimited\b/i.test(t) && !is1stEd) return true;
+    if (v.includes("holo") && !v.includes("non-holo") && (isNonHolo || isReverse)) return true;
+    if (v.includes("non-holo") && isReverse) return true;
+    return false;
+  }
+
+  if (v.includes("unlimited")) {
+    if (is1stEd || isShadowless || isReverse || isMasterBall || isPokeBall) return true;
+    if (v.includes("holo") && !v.includes("non-holo") && isNonHolo) return true;
+    return false;
+  }
+
+  if (v.includes("shadowless")) {
+    if (is1stEd) return true;
+    return false;
+  }
+
+  if (v.includes("master ball")) {
+    if (isPokeBall && !isMasterBall) return true;
+    return false;
+  }
+
+  if (v.includes("poké ball") || v.includes("poke ball")) {
+    if (isMasterBall) return true;
+    return false;
+  }
+
+  if (v.includes("reverse")) {
+    if (isNonHolo || is1stEd || isShadowless || isMasterBall) return true;
+    return false;
+  }
+
+  if (v === "non-holo") {
+    if (isReverse || is1stEd || isShadowless || isMasterBall || isPokeBall) return true;
+    return false;
+  }
+
+  if (v === "holo") {
+    if (isReverse || isNonHolo || is1stEd || isShadowless || isMasterBall || isPokeBall) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
 }
 
 const JP_PROMO_CODE_RX =
@@ -636,7 +726,8 @@ function matchesCardIdentityAndGrade(
   rawJpName: string,
   cardNumber: string,
   targetSet = "",
-  rawCardName = ""
+  rawCardName = "",
+  selectedVariant = ""
 ): boolean {
   const normTitle = normalizeWidth(title || "");
   const normCombined = normalizeWidth(`${title || ""} ${extraMeta || ""}`);
@@ -651,6 +742,11 @@ function matchesCardIdentityAndGrade(
 
   // Reject conflicting card forms (e.g. "Pikachu ex" leaking into plain "Pikachu")
   if (hasCardFormMismatch(normTitle, coreTokens, rawCardName || rawJpName)) {
+    return false;
+  }
+
+  // Reject conflicting printing variants (e.g. 1st Edition vs Unlimited, Reverse Holo vs Holo/Non-Holo)
+  if (hasVariantTitleMismatch(normTitle, selectedVariant)) {
     return false;
   }
 
@@ -910,7 +1006,8 @@ async function fetchSerpApiEbayListings(
   cardNumber: string,
   setName: string,
   usdToIdr: number,
-  rawCardName = ""
+  rawCardName = "",
+  selectedVariant = ""
 ): Promise<{
   listings: HistoryItem[];
   soldFromSerp: HistoryItem[];
@@ -1032,7 +1129,8 @@ async function fetchSerpApiEbayListings(
             rawJpName,
             cardNumber,
             setName,
-            rawCardName
+            rawCardName,
+            selectedVariant
           )
         ) {
           continue;
@@ -1144,7 +1242,8 @@ async function fetchDirectEbaySoldHtml(
   cardNumber: string,
   setName: string,
   usdToIdr: number,
-  rawCardName = ""
+  rawCardName = "",
+  selectedVariant = ""
 ): Promise<HistoryItem[]> {
   try {
     const res = await fetch(ebaySoldUrl, {
@@ -1205,7 +1304,8 @@ async function fetchDirectEbaySoldHtml(
           rawJpName,
           cardNumber,
           setName,
-          rawCardName
+          rawCardName,
+          selectedVariant
         )
       ) {
         continue;
@@ -1994,6 +2094,65 @@ function extractDirectItemUrl(
   return fallbackSearchUrl;
 }
 
+function scorePriceChartingVariant(
+  cardSlug: string,
+  selectedVariant: string,
+  variantTokens: string[]
+): number {
+  const slugVariant = detectVariantFromPriceChartingSlug(cardSlug);
+  const v = (selectedVariant || "").trim().toLowerCase();
+
+  if (!v) {
+    // Default lookup (no variant selected): gently prefer standard/unlimited over 1st Edition / Shadowless / Master Ball / Reverse Holo
+    // unless explicitly requested in variantTokens
+    if (
+      slugVariant &&
+      ["1st Edition", "Shadowless", "Master Ball", "Poké Ball", "Reverse Holo", "Staff"].includes(
+        slugVariant
+      ) &&
+      !variantTokens.some((vt) => slugVariant.toLowerCase().includes(vt))
+    ) {
+      return -55;
+    }
+    return 0;
+  }
+
+  if (v.includes("1st edition")) {
+    return slugVariant === "1st Edition" ? 200 : -160;
+  }
+  if (v.includes("shadowless")) {
+    return slugVariant === "Shadowless" ? 200 : -160;
+  }
+  if (v.includes("master ball")) {
+    return slugVariant === "Master Ball" ? 200 : -180;
+  }
+  if (v.includes("poké ball") || v.includes("poke ball")) {
+    return slugVariant === "Poké Ball" ? 200 : -180;
+  }
+  if (v.includes("reverse")) {
+    return slugVariant === "Reverse Holo" ? 200 : -160;
+  }
+  if (v.includes("cosmos")) {
+    return slugVariant === "Cosmos Holo" ? 200 : -160;
+  }
+  if (v.includes("staff")) {
+    return slugVariant === "Staff" ? 200 : -160;
+  }
+  if (v === "non-holo") {
+    if (slugVariant === "Non-Holo") return 200;
+    if (slugVariant === "") return 20;
+    return -200;
+  }
+  if (v.includes("unlimited") || v === "holo") {
+    if (slugVariant === "" || slugVariant === "Holo" || slugVariant === "Unlimited") {
+      return 90;
+    }
+    return -200;
+  }
+
+  return 0;
+}
+
 function selectBestPriceChartingUrl(
   html: string,
   lang: string,
@@ -2001,7 +2160,8 @@ function selectBestPriceChartingUrl(
   cardNumber: string,
   setName: string,
   variantTokens: string[] = [],
-  rawCardName = ""
+  rawCardName = "",
+  selectedVariant = ""
 ): string | null {
   const matches = [
     ...html.matchAll(/href=["'](https:\/\/www\.pricecharting\.com\/game\/[^"']+|\/game\/[^"']+)["']/gi),
@@ -2134,6 +2294,9 @@ function selectBestPriceChartingUrl(
       if (slug.includes(vt)) score += 45;
     }
 
+    // Printing variant alignment (1st Edition vs Unlimited, Reverse Holo vs Holo vs Non-Holo, Master Ball, Shadowless)
+    score += scorePriceChartingVariant(cardSlug, selectedVariant, variantTokens);
+
     if (score > bestScore) {
       bestScore = score;
       bestUrl = fullUrl;
@@ -2142,6 +2305,75 @@ function selectBestPriceChartingUrl(
 
   // Require positive confidence so we don't scrape a completely unrelated card
   return bestScore > 0 ? bestUrl : null;
+}
+
+function extractAvailablePriceChartingVariants(
+  html: string,
+  lang: string,
+  coreTokens: string[],
+  cardNumber: string,
+  setName: string,
+  rawCardName = ""
+): string[] {
+  const matches = [
+    ...html.matchAll(/href=["'](https:\/\/www\.pricecharting\.com\/game\/[^"']+|\/game\/[^"']+)["']/gi),
+  ];
+  if (matches.length === 0) return [];
+
+  const cleanNum = cleanNumber(cardNumber);
+  const shortNum = (cleanNum.split("/")[0] || "").replace(/^0+/, "");
+  const promoCode = extractPromoCode(cleanNum, setName).toLowerCase();
+  const targetForms = extractCardFormTokens(rawCardName);
+  const found = new Set<string>();
+
+  for (const m of matches) {
+    const raw = m[1].replace(/&amp;/gi, "&").replace(/&#39;/g, "'").trim();
+    const slug = raw.toLowerCase();
+    const pathParts = slug.split("/game/")[1]?.split("/").filter(Boolean) || [];
+    if (pathParts.length < 2) continue;
+    const cardSlug = pathParts[pathParts.length - 1] || "";
+
+    const isJpSlug = slug.includes("-japanese-") || slug.includes("japanese-");
+    if ((lang === "JP") !== isJpSlug) continue;
+
+    if (coreTokens.length > 0 && !coreTokens.every((t) => cardSlug.includes(t) || slug.includes(t))) {
+      continue;
+    }
+
+    if (shortNum) {
+      const escapedShort = shortNum.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (promoCode) {
+        const promoPat = promoCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/-/g, "-?");
+        if (!new RegExp(`(?:-|/)0*${escapedShort}-?${promoPat}(?:-|$)`).test(cardSlug)) continue;
+      } else if (!new RegExp(`(?:-|/)0*${escapedShort}(?:-|$)`).test(cardSlug)) {
+        continue;
+      }
+    }
+
+    // Ensure same card form (don't list Pikachu ex variants on plain Pikachu!)
+    if (rawCardName) {
+      const slugParts = cardSlug.split("-").filter(Boolean);
+      let formConflict = false;
+      for (const form of ["ex", "gx", "vmax", "vstar", "v-union", "v", "break", "prime", "radiant", "shining"]) {
+        if (
+          form === "v" &&
+          (targetForms.has("vmax") || targetForms.has("vstar") || targetForms.has("v-union"))
+        ) {
+          continue;
+        }
+        if (slugParts.includes(form) !== targetForms.has(form)) {
+          formConflict = true;
+          break;
+        }
+      }
+      if (formConflict) continue;
+    }
+
+    const detected = detectVariantFromPriceChartingSlug(cardSlug);
+    found.add(detected || "Default");
+  }
+
+  return Array.from(found);
 }
 
 function parsePriceChartingTable(
@@ -2154,7 +2386,8 @@ function parsePriceChartingTable(
   rawJpName: string,
   cardNumber: string,
   setName: string,
-  usdToIdr: number
+  usdToIdr: number,
+  selectedVariant = ""
 ): HistoryItem[] {
   const rowMatches = [...tableHtml.matchAll(/<tr([^>]*)>([\s\S]*?)<\/tr>/gi)];
   const sales: HistoryItem[] = [];
@@ -2202,6 +2435,9 @@ function parsePriceChartingTable(
 
     // Reject conflicting card form (e.g. "Pikachu ex" leaking into plain "Pikachu")
     if (hasCardFormMismatch(title, coreTokens, rawJpName)) continue;
+
+    // Reject conflicting printing variant (e.g. 1st Edition leaking into Unlimited or Reverse Holo leaking into Holo)
+    if (hasVariantTitleMismatch(title, selectedVariant)) continue;
 
     // Strict RAW vs Graded check on PriceCharting rows!
     // - For RAW: strictly drop ANY graded slab that leaked into PriceCharting's ungraded tab
@@ -2406,16 +2642,19 @@ async function fetchPriceChartingData(
   fallbackSearchUrl: string,
   tcgplayerSearchUrl: string,
   coreTokens: string[],
-  usdToIdr: number
+  usdToIdr: number,
+  selectedVariant = ""
 ): Promise<{
   sales: HistoryItem[];
   gradePrices: Record<string, number>;
   historicalChart: { ts: number; date: string; price: number }[];
+  availableVariants: string[];
 }> {
   const empty = {
     sales: [] as HistoryItem[],
     gradePrices: {} as Record<string, number>,
     historicalChart: [] as { ts: number; date: string; price: number }[],
+    availableVariants: [] as string[],
   };
   try {
     const cleanNum = cleanNumber(number);
@@ -2471,11 +2710,31 @@ async function fetchPriceChartingData(
       .filter((t) => t.length >= 3 && !["holo", "card", "pokemon", "the", "and"].includes(t));
     const effectiveCoreTokens = baseNameTokens.length > 0 ? baseNameTokens : coreTokens;
 
-    // Smart query waterfall for PriceCharting (promo cards query full number like "227/S-P" + "Promo" first!)
+    const variantQueryWord = (() => {
+      const v = (selectedVariant || "").toLowerCase();
+      if (v.includes("1st edition")) return "1st Edition";
+      if (v.includes("shadowless")) return "Shadowless";
+      if (v.includes("master ball")) return "Master Ball";
+      if (v.includes("poké ball") || v.includes("poke ball")) return "Poke Ball";
+      if (v.includes("reverse")) return "Reverse Holo";
+      if (v.includes("cosmos")) return "Cosmos Holo";
+      if (v === "non-holo") return "Non Holo";
+      if (v.includes("staff")) return "Staff";
+      return "";
+    })();
+
+    // Smart query waterfall for PriceCharting (promo cards query full number like "227/S-P" + "Promo" first;
+    // printing variants like "1st Edition" / "Reverse Holo" / "Master Ball" are queried directly first!)
     const queryCandidates = Array.from(
       new Set(
         (isPromo
           ? [
+              variantQueryWord
+                ? [pcBaseName, variantQueryWord, cleanNum, langWord, "Promo"]
+                    .filter(Boolean)
+                    .join(" ")
+                    .trim()
+                : "",
               [pcBaseName, cleanNum, langWord, "Promo"].filter(Boolean).join(" ").trim(),
               [pcSimpleName || pcBaseName, cleanNum, langWord].filter(Boolean).join(" ").trim(),
               [pcSimpleName || pcBaseName, shortNum || cleanNum, langWord, "Promo"]
@@ -2488,6 +2747,18 @@ async function fetchPriceChartingData(
                 .trim(),
             ]
           : [
+              variantQueryWord
+                ? [pcBaseName, variantQueryWord, shortNum || cleanNum, langWord, cleanSet]
+                    .filter(Boolean)
+                    .join(" ")
+                    .trim()
+                : "",
+              variantQueryWord && pcSimpleName
+                ? [pcSimpleName, variantQueryWord, shortNum || cleanNum, langWord]
+                    .filter(Boolean)
+                    .join(" ")
+                    .trim()
+                : "",
               [pcBaseName, shortNum || cleanNum, langWord, cleanSet].filter(Boolean).join(" ").trim(),
               shortSet && pcSimpleName
                 ? [pcSimpleName, shortNum || cleanNum, langWord, shortSet].filter(Boolean).join(" ").trim()
@@ -2507,6 +2778,7 @@ async function fetchPriceChartingData(
     };
 
     let productHtml = "";
+    const detectedVariantsSet = new Set<string>();
     for (const qCand of queryCandidates) {
       const searchUrl = `https://www.pricecharting.com/search-products?q=${encodeURIComponent(
         qCand
@@ -2517,6 +2789,17 @@ async function fetchPriceChartingData(
       }).catch(() => null);
       if (!sRes || !sRes.ok) continue;
       const sHtml = await sRes.text();
+
+      for (const av of extractAvailablePriceChartingVariants(
+        sHtml,
+        lang,
+        effectiveCoreTokens,
+        cleanNum,
+        setName,
+        name
+      )) {
+        detectedVariantsSet.add(av);
+      }
 
       if (sHtml.includes('id="used_price"') || sHtml.includes("completed-auctions")) {
         const canonM =
@@ -2532,7 +2815,8 @@ async function fetchPriceChartingData(
             cleanNum,
             setName,
             variantTokens,
-            name
+            name,
+            selectedVariant
           )
         ) {
           productHtml = sHtml;
@@ -2548,7 +2832,8 @@ async function fetchPriceChartingData(
         cleanNum,
         setName,
         variantTokens,
-        name
+        name,
+        selectedVariant
       );
       if (!prodUrl) continue;
 
@@ -2569,6 +2854,7 @@ async function fetchPriceChartingData(
         const gQuery = [
           "site:pricecharting.com/game/",
           pcSimpleName || pcBaseName,
+          variantQueryWord,
           isPromo ? cleanNum : shortNum || cleanNum,
           langWord,
           isPromo ? "Promo" : shortSet,
@@ -2600,7 +2886,8 @@ async function fetchPriceChartingData(
             cleanNum,
             setName,
             variantTokens,
-            name
+            name,
+            selectedVariant
           );
           if (prodUrl) {
             const pRes = await fetch(prodUrl, {
@@ -2693,7 +2980,8 @@ async function fetchPriceChartingData(
           name,
           cleanNum,
           setName,
-          usdToIdr
+          usdToIdr,
+          selectedVariant
         );
         if (parsed.length > 0) {
           sales = parsed;
@@ -2709,7 +2997,12 @@ async function fetchPriceChartingData(
       usdToIdr
     );
 
-    return { sales, gradePrices, historicalChart };
+    return {
+      sales,
+      gradePrices,
+      historicalChart,
+      availableVariants: Array.from(detectedVariantsSet),
+    };
   } catch {
     return empty;
   }
@@ -2824,7 +3117,11 @@ function buildRealChartSeries(
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const name = (searchParams.get("name") || "").trim();
+  const rawNameParam = (searchParams.get("name") || "").trim();
+  const variantParam = (searchParams.get("variant") || "").trim();
+  const parsedFromName = extractVariantFromName(rawNameParam);
+  const name = parsedFromName.cleanName || rawNameParam;
+  const variant = variantParam || parsedFromName.variant || "";
   const setName = (searchParams.get("set") || "").trim();
   const number = cleanNumber(searchParams.get("number") || "");
   const grade = (searchParams.get("grade") || "RAW").trim();
@@ -2833,8 +3130,8 @@ export async function GET(req: NextRequest) {
   const rawPriceParam = Number(searchParams.get("rawPrice") || 0);
   const forceRefresh = searchParams.get("refresh") === "1";
 
-  // Bumped cache version to v30 for strict promo number (S-P/SM-P/SV-P), fraction denominator, and card form (ex/V/GX) matching
-  const cacheKey = `v30|${name.toLowerCase()}|${setName.toLowerCase()}|${number.toLowerCase()}|${lang}|${grade.toUpperCase()}`;
+  // Bumped cache version to v31 with dedicated variant key (Holo, Non-Holo, Reverse Holo, 1st Edition, Unlimited, Master Ball, Shadowless)
+  const cacheKey = `v31|${name.toLowerCase()}|${normalizeVariantKey(variant)}|${setName.toLowerCase()}|${number.toLowerCase()}|${lang}|${grade.toUpperCase()}`;
   const supabase = getSupabase();
 
   if (supabase && !forceRefresh) {
@@ -2863,7 +3160,7 @@ export async function GET(req: NextRequest) {
   const { usdToIdr, jpyToIdr } = await getFxRates();
   const { coreTokens, jpName } = translateJpNameToEn(name || "Pokemon Card");
   const englishBaseName = cleanCardName(name || "Pokemon Card", number);
-  const query = buildEbayQuery(name || "Pokemon Card", number, grade, lang);
+  const query = buildEbayQuery(name || "Pokemon Card", number, grade, lang, variant);
 
   const parsedGradeForUrl = parseTargetGrade(grade);
   const urlCondParam = parsedGradeForUrl.isRaw
@@ -2900,7 +3197,8 @@ export async function GET(req: NextRequest) {
         number,
         setName,
         usdToIdr,
-        name
+        name,
+        variant
       ),
       fetchDirectEbaySoldHtml(
         ebaySearchUrl,
@@ -2911,7 +3209,8 @@ export async function GET(req: NextRequest) {
         number,
         setName,
         usdToIdr,
-        name
+        name,
+        variant
       ),
       fetchPriceChartingData(
         name,
@@ -2922,7 +3221,8 @@ export async function GET(req: NextRequest) {
         ebaySearchUrl,
         tcgpDefaultUrl,
         coreTokens,
-        usdToIdr
+        usdToIdr,
+        variant
       ),
       lang === "JP"
         ? fetchRealSnkrdunkData(
@@ -3135,6 +3435,8 @@ export async function GET(req: NextRequest) {
       error: serpResult.error || null,
     },
     marketPriceIdr: ebaySoldMedianIdr,
+    variant,
+    availableVariants: pcData.availableVariants,
     gradePrices,
     platformMedians: {
       ALL: ebaySoldMedianIdr,

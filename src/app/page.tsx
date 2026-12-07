@@ -8,6 +8,11 @@ import {
   BarChart3, AlertTriangle
 } from "lucide-react";
 import { detectCardLanguage } from "@/lib/card-lang";
+import {
+  extractVariantFromName,
+  getVariantBadgeClass,
+  QUICK_VARIANT_OPTIONS,
+} from "@/lib/card-variant";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const CURRENT_MONTH = TODAY.slice(0, 7);
@@ -171,6 +176,7 @@ export default function KoiCardShopApp() {
   const [detailCard, setDetailCard] = useState<any>(null);
   const [detailOrigin, setDetailOrigin] = useState<"search" | "collection" | "home">("collection");
   const [detailGrade, setDetailGrade] = useState("RAW");
+  const [detailVariant, setDetailVariant] = useState("");
   const [detailSource, setDetailSource] = useState("ALL");
   const [detailListMode, setDetailListMode] = useState<"SOLD" | "LISTING">("SOLD");
   const [detailSort, setDetailSort] = useState("NEWEST");
@@ -491,7 +497,7 @@ export default function KoiCardShopApp() {
       const lang = detectCardLanguage(detailCard);
       const setParam = detailCard.set || detailCard.set_name || "";
       const numParam = detailCard.number || detailCard.card_number || "";
-      const mKey = `${(detailCard.name || "").toLowerCase()}|${setParam.toLowerCase()}|${numParam.toLowerCase()}|${detailGrade}|${lang}`;
+      const mKey = `${(detailCard.name || "").toLowerCase()}|${detailVariant.toLowerCase()}|${setParam.toLowerCase()}|${numParam.toLowerCase()}|${detailGrade}|${lang}`;
 
       if (marketRefreshTick === 0 && marketCacheRef.current.has(mKey)) {
         setMarketData(marketCacheRef.current.get(mKey));
@@ -502,7 +508,8 @@ export default function KoiCardShopApp() {
       setMarketLoading(true);
       try {
         const refreshParam = marketRefreshTick > 0 ? "&refresh=1" : "";
-        const url = `/api/market?name=${encodeURIComponent(detailCard.name || "")}&set=${encodeURIComponent(setParam)}&number=${encodeURIComponent(numParam)}&grade=${encodeURIComponent(detailGrade)}&lang=${encodeURIComponent(lang)}&rawPrice=${rawBase}${refreshParam}`;
+        const variantParam = detailVariant ? `&variant=${encodeURIComponent(detailVariant)}` : "";
+        const url = `/api/market?name=${encodeURIComponent(detailCard.name || "")}&set=${encodeURIComponent(setParam)}&number=${encodeURIComponent(numParam)}&grade=${encodeURIComponent(detailGrade)}&lang=${encodeURIComponent(lang)}&rawPrice=${rawBase}${variantParam}${refreshParam}`;
         const res = await fetch(url);
         const json = await res.json();
         if (!cancelled) {
@@ -518,13 +525,16 @@ export default function KoiCardShopApp() {
     }
     loadMarket();
     return () => { cancelled = true; };
-  }, [page, detailCard, detailGrade, marketRefreshTick]);
+  }, [page, detailCard, detailGrade, detailVariant, marketRefreshTick]);
 
   function openDetail(card: any, origin: "search" | "collection" | "home", initialGrade = "RAW") {
     savedScrollYRef.current = window.scrollY;
+    const parsedVar = extractVariantFromName(card?.name || "");
+    const initVariant = card?.variant || parsedVar.variant || "";
     setDetailCard(card);
     setDetailOrigin(origin);
     setDetailGrade(initialGrade);
+    setDetailVariant(initVariant);
     setDetailSource("ALL");
     setDetailListMode("SOLD");
     setChartRange("3M");
@@ -574,7 +584,13 @@ export default function KoiCardShopApp() {
     setFCat(type);
     setFComp("PSA");
     setFGradeVal(defaultGrade.startsWith("PSA ") ? defaultGrade.replace("PSA ", "") : "10");
-    setFName(pf.name || "");
+    const rawPrefillName = pf.name || "";
+    const prefillVar = !ex ? (pf.variant || "") : "";
+    const nameWithVariant =
+      prefillVar && !rawPrefillName.toLowerCase().includes(prefillVar.toLowerCase())
+        ? `${rawPrefillName} (${prefillVar})`
+        : rawPrefillName;
+    setFName(nameWithVariant);
     setFSet(pf.set || pf.set_name || "");
     setFNumber(pf.number || pf.card_number || "");
     setFLang(
@@ -1487,10 +1503,15 @@ export default function KoiCardShopApp() {
                           {imgSrc ? <img src={imgSrc} alt={c.name} loading="lazy" className="w-full h-full object-cover" /> : tcgLabel}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${langTag === "JP" ? "bg-rose-100 text-rose-700" : "bg-blue-50 text-blue-700"}`}>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${langTag === "JP" ? "bg-rose-100 text-rose-700" : "bg-blue-50 text-blue-700"}`}>
                               {langTag}
                             </span>
+                            {c.variant && (
+                              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${getVariantBadgeClass(c.variant)}`}>
+                                {c.variant}
+                              </span>
+                            )}
                             <h3 className="text-xs font-bold truncate">{c.name} {numLabel ? `#${numLabel}` : ""}</h3>
                           </div>
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">{tcgLabel} · {setLabel}</p>
@@ -1521,10 +1542,12 @@ export default function KoiCardShopApp() {
               <button onClick={closeDetail} className="flex items-center gap-1 text-xs font-bold hover:text-blue-600">
                 <ChevronLeft className="w-5 h-5" /> Back
               </button>
-              <span className="text-xs sm:text-sm font-extrabold truncate">{detailCard.name}</span>
+              <span className="text-xs sm:text-sm font-extrabold truncate">
+                {detailCard.name}{detailVariant ? ` (${detailVariant})` : ""}
+              </span>
               {detailOrigin === "search" ? (
                 <button
-                  onClick={() => openAddModal(null, detailCard, detailGrade, true)}
+                  onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
                   className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-full transition"
                 >
                   + Collection
@@ -1557,11 +1580,16 @@ export default function KoiCardShopApp() {
                     ) : "TCG"}
                   </button>
                   <div className="flex-1 min-w-0 space-y-1.5">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">{detailCard.tcg || "Pokémon"}</span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${isDetailJP ? "bg-rose-100 text-rose-700" : "bg-slate-100 text-slate-700"}`}>
                         {isDetailJP ? "JP" : "EN"}
                       </span>
+                      {detailVariant && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getVariantBadgeClass(detailVariant)}`}>
+                          {detailVariant}
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-base font-extrabold leading-snug">{detailCard.name}</h2>
                     <p className="text-xs text-slate-500">
@@ -1569,12 +1597,67 @@ export default function KoiCardShopApp() {
                     </p>
                     {detailOrigin === "search" && (
                       <button
-                        onClick={() => openAddModal(null, detailCard, detailGrade, true)}
+                        onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
                         className="w-full bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold py-2.5 rounded-xl mt-2 transition"
                       >
-                        + Tambah ke Collection ({detailGrade})
+                        + Tambah ke Collection ({detailGrade}{detailVariant ? ` · ${detailVariant}` : ""})
                       </button>
                     )}
+                  </div>
+                </div>
+
+                {/* Pilihan Varian / Printing (Holo, Non-Holo, Reverse Holo, 1st Edition, Unlimited, dll.) */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase text-slate-500">Pilih Varian / Printing</p>
+                    {Array.isArray(marketData?.availableVariants) && marketData.availableVariants.length > 1 && (
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                        {marketData.availableVariants.length} varian terdeteksi
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(() => {
+                      const detectedSet = new Set<string>(
+                        Array.isArray(marketData?.availableVariants) ? marketData.availableVariants : []
+                      );
+                      const baseIds = new Set<string>(QUICK_VARIANT_OPTIONS.map((o) => o.id));
+                      const extraOptions: { id: string; label: string }[] = [];
+                      if (detailVariant && !baseIds.has(detailVariant)) {
+                        extraOptions.push({ id: detailVariant, label: detailVariant });
+                        baseIds.add(detailVariant);
+                      }
+                      for (const dv of detectedSet) {
+                        const normalizedId = dv === "Default" ? "" : dv;
+                        if (!baseIds.has(normalizedId)) {
+                          extraOptions.push({ id: normalizedId, label: dv });
+                          baseIds.add(normalizedId);
+                        }
+                      }
+                      const allOptions = [...QUICK_VARIANT_OPTIONS, ...extraOptions];
+                      return allOptions.map((opt) => {
+                        const active = detailVariant === opt.id;
+                        const isDetected = detectedSet.has(opt.id === "" ? "Default" : opt.id);
+                        return (
+                          <button
+                            key={opt.id || "default"}
+                            onClick={() => setDetailVariant(opt.id)}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 ${
+                              active
+                                ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                                : isDetected
+                                ? "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:border-emerald-400"
+                                : "bg-slate-50 text-slate-600 border-slate-200 hover:border-blue-400"
+                            }`}
+                          >
+                            {isDetected && !active && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            )}
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
 

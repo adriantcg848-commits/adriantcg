@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { detectCardLanguage, hasJapaneseChars } from "@/lib/card-lang";
+import {
+  extractVariantFromName,
+  normalizeSubTypeToVariant,
+  normalizeVariantKey,
+  stripVariantSuffix,
+} from "@/lib/card-variant";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +23,7 @@ export interface CatalogCard {
   set: string;
   card_number: string;
   number: string;
+  variant?: string;
   rarity?: string;
   image_url: string;
   imageUrl: string;
@@ -273,6 +280,7 @@ function makeCard(params: {
   language: "EN" | "JP";
   set_name: string;
   card_number: string;
+  variant?: string;
   rarity?: string;
   image_url: string;
   market_price_usd: number;
@@ -286,10 +294,13 @@ function makeCard(params: {
       ? Math.round(params.raw_price_idr)
       : Math.round(usd * USD_TO_IDR);
   const hdImage = upgradeImageUrl(params.image_url);
+  const parsed = extractVariantFromName(params.name);
+  const finalVariant = params.variant || parsed.variant || "";
+  const finalName = parsed.variant ? parsed.cleanName : params.name;
 
   return {
     id: params.id,
-    name: params.name,
+    name: finalName,
     game: params.game,
     tcg: gameToTcgLabel(params.game),
     language: params.language,
@@ -298,6 +309,7 @@ function makeCard(params: {
     set: params.set_name || "Unknown Set",
     card_number: params.card_number || "",
     number: params.card_number || "",
+    ...(finalVariant ? { variant: finalVariant } : {}),
     rarity: params.rarity || "",
     image_url: hdImage,
     imageUrl: hdImage,
@@ -310,7 +322,7 @@ function makeCard(params: {
 
 function matchesAllTokens(card: CatalogCard, tokens: string[]): boolean {
   const haystack = normalizeText(
-    `${card.name} ${card.set_name} ${card.card_number} ${card.game} ${card.tcg} ${card.language}`
+    `${card.name} ${card.variant || ""} ${card.set_name} ${card.card_number} ${card.game} ${card.tcg} ${card.language}`
   );
   const compactNumber = normalizeText(card.card_number).replace(/[^a-z0-9]/g, "");
   return tokens.every((t) => {
@@ -711,19 +723,79 @@ async function searchPokemonTCGEn(q: string): Promise<CatalogCard[]> {
     const json = await res.json();
     const list = Array.isArray(json?.data) ? json.data : [];
 
-    return list.map((c: Record<string, unknown>) => {
+    return list.flatMap((c: Record<string, unknown>) => {
       const setObj = (c.set as Record<string, unknown>) || {};
       const images = (c.images as Record<string, string>) || {};
       const tcgp = (c.tcgplayer as Record<string, unknown>) || {};
       const prices = (tcgp.prices as Record<string, Record<string, number>>) || {};
+      const cm = (c.cardmarket as Record<string, unknown>) || {};
+      const cmPrices = (cm.prices as Record<string, number>) || {};
+
+      const total = setObj.printedTotal ? `/${setObj.printedTotal}` : "";
+      const cardNumber = `${String(c.number || "")}${total}`;
+      const baseFields = {
+        name: String(c.name || ""),
+        game: "pokemon" as const,
+        language: "EN" as const,
+        set_name: String(setObj.name || "Pokémon"),
+        card_number: cardNumber,
+        rarity: String(c.rarity || ""),
+        image_url: images.large || images.small || "",
+        source: "pokemontcg",
+      };
+
+      // Extract ALL distinct printing variants from tcgplayer.prices
+      // (e.g. normal, holofoil, reverseHolofoil, 1stEditionHolofoil, 1stEditionNormal, unlimitedHolofoil)
+      const bucketKeys = Object.keys(prices).filter((k) => {
+        const b = prices[k];
+        return b && Number(b.market || b.mid || b.low || 0) > 0;
+      });
+
+      if (bucketKeys.length > 1) {
+        const has1stHolo = bucketKeys.some((k) => /1stedition.*holo/i.test(k));
+        const has1stNorm = bucketKeys.some((k) => /1stedition.*normal/i.test(k));
+        const hasUnlHolo = bucketKeys.some((k) => /unlimited.*holo/i.test(k));
+        const hasUnlNorm = bucketKeys.some((k) => /unlimited.*normal/i.test(k));
+
+        const seenVariants = new Set<string>();
+        const cardsOut: CatalogCard[] = [];
+
+        for (const key of bucketKeys) {
+          const b = prices[key];
+          const market = Number(b.market || b.mid || b.low || 0);
+          let variant = normalizeSubTypeToVariant(
+            key.replace(/([a-z])([A-Z])/g, "$1 $2"),
+            true
+          );
+          if (variant === "1st Edition Holo" && !has1stNorm) variant = "1st Edition";
+          if (variant === "1st Edition Non-Holo" && !has1stHolo) variant = "1st Edition";
+          if (variant === "Unlimited Holo" && !hasUnlNorm) variant = "Unlimited";
+          if (variant === "Unlimited Non-Holo" && !hasUnlHolo) variant = "Unlimited";
+
+          const vKey = normalizeVariantKey(variant) || key.toLowerCase();
+          if (seenVariants.has(vKey)) continue;
+          seenVariants.add(vKey);
+
+          cardsOut.push(
+            makeCard({
+              ...baseFields,
+              id: `ptcg-${String(c.id)}-${vKey}`,
+              variant: variant || undefined,
+              market_price_usd: market,
+            })
+          );
+        }
+
+        if (cardsOut.length > 0) return cardsOut;
+      }
+
+      const firstKey = bucketKeys[0];
       const firstPriceBucket =
+        (firstKey ? prices[firstKey] : null) ||
         prices.holofoil ||
         prices.reverseHolofoil ||
         prices.normal ||
         Object.values(prices)[0];
-
-      const cm = (c.cardmarket as Record<string, unknown>) || {};
-      const cmPrices = (cm.prices as Record<string, number>) || {};
 
       const market =
         firstPriceBucket?.market ||
@@ -733,19 +805,18 @@ async function searchPokemonTCGEn(q: string): Promise<CatalogCard[]> {
         cmPrices.averageSellPrice ||
         0;
 
-      const total = setObj.printedTotal ? `/${setObj.printedTotal}` : "";
-      return makeCard({
-        id: `ptcg-${String(c.id)}`,
-        name: String(c.name || ""),
-        game: "pokemon",
-        language: "EN",
-        set_name: String(setObj.name || "Pokémon"),
-        card_number: `${String(c.number || "")}${total}`,
-        rarity: String(c.rarity || ""),
-        image_url: images.large || images.small || "",
-        market_price_usd: Number(market || 0),
-        source: "pokemontcg",
-      });
+      const singleVariant = firstKey
+        ? normalizeSubTypeToVariant(firstKey.replace(/([a-z])([A-Z])/g, "$1 $2"), false)
+        : "";
+
+      return [
+        makeCard({
+          ...baseFields,
+          id: `ptcg-${String(c.id)}`,
+          variant: singleVariant || undefined,
+          market_price_usd: Number(market || 0),
+        }),
+      ];
     });
   } catch {
     return [];
@@ -936,11 +1007,11 @@ export async function GET(req: NextRequest) {
       if (lang === "en" && looksLikeJapanese(card.name)) continue;
 
       const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
-      const dedupeKey = `${card.game}|${card.language}|${normalizeText(
-        card.name
-      )}|${cleanNum || normalizeText(card.card_number)}|${normalizeText(
-        card.set_name
-      )}`;
+      const baseName = normalizeText(stripVariantSuffix(card.name));
+      const variantKey = normalizeVariantKey(card.variant);
+      const dedupeKey = `${card.game}|${card.language}|${baseName}|${
+        cleanNum || normalizeText(card.card_number)
+      }|${normalizeText(card.set_name)}|${variantKey}`;
 
       const existing = byKey.get(dedupeKey);
       if (!existing) {
@@ -963,7 +1034,27 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const combined = Array.from(byKey.values());
+  // If the same card (game|lang|baseName|num|set) has explicit variant rows (e.g. Holo + Reverse Holo)
+  // AND an older generic empty-variant row, hide the generic duplicate so search results stay crisp!
+  const groupsWithExplicitVariant = new Set<string>();
+  for (const card of byKey.values()) {
+    if (card.variant) {
+      const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
+      const groupKey = `${card.game}|${card.language}|${normalizeText(
+        stripVariantSuffix(card.name)
+      )}|${cleanNum || normalizeText(card.card_number)}|${normalizeText(card.set_name)}`;
+      groupsWithExplicitVariant.add(groupKey);
+    }
+  }
+
+  const combined = Array.from(byKey.values()).filter((card) => {
+    if (card.variant) return true;
+    const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
+    const groupKey = `${card.game}|${card.language}|${normalizeText(
+      stripVariantSuffix(card.name)
+    )}|${cleanNum || normalizeText(card.card_number)}|${normalizeText(card.set_name)}`;
+    return !groupsWithExplicitVariant.has(groupKey);
+  });
   const qLower = normalizeText(q);
   const escapedQ = qLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Word-start boundary regex: matches "Monkey.D.Luffy" for "luffy", but NOT "Fluffy Berry"!
