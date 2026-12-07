@@ -106,6 +106,9 @@ function getSourceBadge(src: string) {
 function upgradeCardImage(rawUrl: string) {
   const url = String(rawUrl || "").trim();
   if (!url) return "";
+  if (url.includes("tcgplayer-cdn.tcgplayer.com") && /_\d+w\.(jpg|jpeg|png|webp)$/i.test(url)) {
+    return url.replace(/_\d+w\.(jpg|jpeg|png|webp)$/i, "_in_1000x1000.$1");
+  }
   if (url.includes("i.ebayimg.com")) {
     return url.replace(/\/s-l\d+\.(jpg|jpeg|png|webp)$/i, "/s-l1600.$1");
   }

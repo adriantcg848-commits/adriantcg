@@ -209,6 +209,9 @@ function looksLikeJapanese(str: string): boolean {
 function upgradeImageUrl(rawUrl: string): string {
   const url = (rawUrl || "").trim();
   if (!url) return "";
+  if (url.includes("tcgplayer-cdn.tcgplayer.com") && /_\d+w\.(jpg|jpeg|png|webp)$/i.test(url)) {
+    return url.replace(/_\d+w\.(jpg|jpeg|png|webp)$/i, "_in_1000x1000.$1");
+  }
   if (url.includes("assets.tcgdex.net")) {
     if (url.endsWith("/low.webp") || url.endsWith("/low.png")) {
       return url.replace(/\/low\.(webp|png)$/i, "/high.webp");
@@ -221,6 +224,47 @@ function upgradeImageUrl(rawUrl: string): string {
     return url.replace(/\.png$/i, "_hires.png");
   }
   return url;
+}
+
+function normalizeNameForDedupe(rawName: string): string {
+  return normalizeText(stripVariantSuffix(rawName))
+    .replace(/[-–—]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSetForDedupe(setName: string): string {
+  return normalizeText(setName)
+    .replace(
+      /^(?:xy|sm|bw|dp|pl|hgss|swsh|sv|me|s-p|sv-p|sm-p|xy-p|bw-p|m-p)[a-z0-9-]{0,6}\s*[:\-]\s*/i,
+      ""
+    )
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeNumberForDedupe(cardNumber: string): string {
+  const raw = normalizeText(cardNumber).replace(/^#/, "");
+  if (!raw) return "";
+  const [left, right] = raw.split("/");
+  const cleanLeft = (left || "").replace(/^0+/, "") || left || "";
+  if (!right) return cleanLeft;
+  const cleanRight = right.replace(/^0+/, "") || right;
+  return `${cleanLeft}/${cleanRight}`;
+}
+
+function imageQualityScore(url: string): number {
+  const u = (url || "").toLowerCase();
+  if (!u) return 0;
+  if (u.includes("images.pokemontcg.io")) return 3;
+  if (u.includes("tcgplayer-cdn.tcgplayer.com") && u.includes("_in_1000x1000")) return 2;
+  if (u.includes("assets.tcgdex.net") && u.includes("/high.")) return 2;
+  return 1;
+}
+
+function pickBestImage(urlA: string, urlB: string): string {
+  return imageQualityScore(urlB) > imageQualityScore(urlA) ? urlB : urlA || urlB;
 }
 
 async function translateSingleTokenToJp(token: string): Promise<string | null> {
@@ -1006,28 +1050,28 @@ export async function GET(req: NextRequest) {
       if (game !== "all" && card.game !== game) continue;
       if (lang === "en" && looksLikeJapanese(card.name)) continue;
 
-      const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
-      const baseName = normalizeText(stripVariantSuffix(card.name));
+      const cleanNum = normalizeNumberForDedupe(card.card_number);
+      const baseName = normalizeNameForDedupe(card.name);
+      const cleanSet = normalizeSetForDedupe(card.set_name);
       const variantKey = normalizeVariantKey(card.variant);
-      const dedupeKey = `${card.game}|${card.language}|${baseName}|${
-        cleanNum || normalizeText(card.card_number)
-      }|${normalizeText(card.set_name)}|${variantKey}`;
+      const dedupeKey = `${card.game}|${card.language}|${baseName}|${cleanNum}|${cleanSet}|${variantKey}`;
 
       const existing = byKey.get(dedupeKey);
       if (!existing) {
         byKey.set(dedupeKey, card);
       } else {
+        const bestImg = pickBestImage(existing.image_url, card.image_url);
         if ((card.rawPrice || 0) > (existing.rawPrice || 0)) {
           byKey.set(dedupeKey, {
             ...card,
-            image_url: card.image_url || existing.image_url,
-            imageUrl: card.imageUrl || existing.imageUrl,
+            image_url: bestImg,
+            imageUrl: bestImg,
           });
-        } else if (!existing.imageUrl && card.imageUrl) {
+        } else {
           byKey.set(dedupeKey, {
             ...existing,
-            image_url: card.image_url,
-            imageUrl: card.imageUrl,
+            image_url: bestImg,
+            imageUrl: bestImg,
           });
         }
       }
@@ -1039,20 +1083,18 @@ export async function GET(req: NextRequest) {
   const groupsWithExplicitVariant = new Set<string>();
   for (const card of byKey.values()) {
     if (card.variant) {
-      const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
-      const groupKey = `${card.game}|${card.language}|${normalizeText(
-        stripVariantSuffix(card.name)
-      )}|${cleanNum || normalizeText(card.card_number)}|${normalizeText(card.set_name)}`;
+      const groupKey = `${card.game}|${card.language}|${normalizeNameForDedupe(
+        card.name
+      )}|${normalizeNumberForDedupe(card.card_number)}|${normalizeSetForDedupe(card.set_name)}`;
       groupsWithExplicitVariant.add(groupKey);
     }
   }
 
   const combined = Array.from(byKey.values()).filter((card) => {
     if (card.variant) return true;
-    const cleanNum = normalizeText(card.card_number).split("/")[0].replace(/^0+/, "");
-    const groupKey = `${card.game}|${card.language}|${normalizeText(
-      stripVariantSuffix(card.name)
-    )}|${cleanNum || normalizeText(card.card_number)}|${normalizeText(card.set_name)}`;
+    const groupKey = `${card.game}|${card.language}|${normalizeNameForDedupe(
+      card.name
+    )}|${normalizeNumberForDedupe(card.card_number)}|${normalizeSetForDedupe(card.set_name)}`;
     return !groupsWithExplicitVariant.has(groupKey);
   });
   const qLower = normalizeText(q);
