@@ -257,6 +257,11 @@ export default function KoiCardShopApp() {
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [editCardId, setEditCardId] = useState<string | null>(null);
+  const [editModalTab, setEditModalTab] = useState<"EDIT" | "RESTOCK">("EDIT");
+  const [rDate, setRDate] = useState(TODAY);
+  const [rQty, setRQty] = useState("1");
+  const [rBuy, setRBuy] = useState("");
+  const [rTarget, setRTarget] = useState("");
   const [lockTcgField, setLockTcgField] = useState(false);
   const [fTcg, setFTcg] = useState("Pokémon");
   const [fCat, setFCat] = useState("RAW");
@@ -709,6 +714,11 @@ export default function KoiCardShopApp() {
     const pf = ex || prefill || {};
     const type = ex ? ex.cardType : defaultGrade !== "RAW" ? "SLAB" : "RAW";
     setEditCardId(editId);
+    setEditModalTab("EDIT");
+    setRDate(TODAY);
+    setRQty("1");
+    setRBuy("");
+    setRTarget(ex ? formatDots(ex.targetPrice) : "");
     setLockTcgField(lockTcg);
     setFTcg(pf.tcg || "Pokémon");
     setFCat(type);
@@ -1013,6 +1023,101 @@ export default function KoiCardShopApp() {
       setPage("collection");
       notify(`${fName.trim()} masuk Collection!`);
     }
+  }
+
+  function handleRestockCard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editCardId) return;
+    const targetCard = cards.find((c) => c.id === editCardId);
+    if (!targetCard) return;
+
+    const parsedAddQty = parseInt(String(rQty || "").replace(/\D/g, ""), 10);
+    const addQty = Math.max(1, Number.isFinite(parsedAddQty) ? parsedAddQty : 1);
+    const addUnitPrice = parseDots(rBuy);
+    const newTargetPrice = parseDots(rTarget) || Number(targetCard.targetPrice || 0);
+    const restockDate = rDate || TODAY;
+
+    const prevTotalUnits = getCardTotalUnits(targetCard, sales, trades);
+    const prevTotalBaseCost = getCardTotalBaseCost(targetCard, prevTotalUnits);
+    const prevLots =
+      Array.isArray(targetCard.purchaseLots) && targetCard.purchaseLots.length > 0
+        ? targetCard.purchaseLots
+        : [
+            {
+              date: targetCard.date || TODAY,
+              qty: prevTotalUnits,
+              unitPrice: Number(targetCard.baseBuyPrice || 0),
+            },
+          ];
+
+    const mergedActiveQty = Math.max(0, Number(targetCard.quantity || 0)) + addQty;
+    const mergedTotalUnits = prevTotalUnits + addQty;
+    const mergedTotalBaseCost = prevTotalBaseCost + addUnitPrice * addQty;
+    const mergedAvgBasePrice = Math.round(mergedTotalBaseCost / Math.max(1, mergedTotalUnits));
+    const nextLots = [...prevLots, { date: restockDate, qty: addQty, unitPrice: addUnitPrice }];
+    const normKey = getCardNormalizedProductKey(targetCard);
+    const purchaseCat =
+      targetCard.cardType === "BOX" || targetCard.cardType === "PACK"
+        ? "Restock Sealed"
+        : "Restock Kartu";
+
+    const nextCards = cards.map((c) =>
+      c.id === targetCard.id
+        ? {
+            ...c,
+            quantity: mergedActiveQty,
+            initialQuantity: mergedTotalUnits,
+            totalBaseCost: mergedTotalBaseCost,
+            purchaseLots: nextLots,
+            baseBuyPrice: mergedAvgBasePrice,
+            buyPrice: mergedAvgBasePrice,
+            targetPrice: newTargetPrice,
+            status: "AVAILABLE",
+            productKey: normKey,
+          }
+        : c
+    );
+
+    const nextSales = sales.map((s) =>
+      s.cardId === targetCard.id ? { ...s, buyPrice: mergedAvgBasePrice } : s
+    );
+
+    const nextTx =
+      addUnitPrice > 0
+        ? [
+            {
+              id: `tx_c_${targetCard.id}_${Date.now()}`,
+              type: "EXPENSE",
+              category: purchaseCat,
+              amount: addUnitPrice * addQty,
+              date: restockDate,
+              desc: `Tambah stok ${targetCard.name} (${targetCard.condition}) x${addQty}`,
+              referenceId: targetCard.id,
+              referenceType: "CARD_PURCHASE",
+            },
+            ...transactions,
+          ]
+        : transactions;
+
+    if (targetCard.batchId) {
+      recalcBatchAndAvg(
+        nextCards,
+        nextSales,
+        nextTx,
+        batches,
+        targetCard.batchId,
+        [{ productKey: normKey, batchId: targetCard.batchId }]
+      );
+    } else {
+      setCards(nextCards);
+      setSales(nextSales);
+      setTransactions(nextTx);
+    }
+
+    setShowAddModal(false);
+    notify(
+      `+${addQty} stok ditambahkan ke ${targetCard.name} (Stok x${mergedActiveQty}, modal rata-rata & List Sold diperbarui)!`
+    );
   }
 
   function handleDeleteCard(cardId: string) {
@@ -4044,14 +4149,218 @@ export default function KoiCardShopApp() {
         </div>
       )}
 
-      {/* MODAL TAMBAH / EDIT */}
-      {showAddModal && (
+      {/* MODAL TAMBAH / EDIT / RESTOCK */}
+      {showAddModal && (() => {
+        const editingCardObj = editCardId ? cards.find((c) => c.id === editCardId) : null;
+        return (
         <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
           <div className="w-full max-w-md max-h-[90vh] bg-white rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto shadow-2xl">
             <div className="flex justify-between items-center mb-3">
-              <h2 className="text-base font-bold">{editCardId ? "Edit Item" : "Tambah ke Collection"}</h2>
+              <h2 className="text-base font-bold">
+                {editCardId
+                  ? editModalTab === "RESTOCK"
+                    ? "Tambah Stok & Harga Baru"
+                    : "Edit Item"
+                  : "Tambah ke Collection"}
+              </h2>
               <button onClick={() => setShowAddModal(false)}><X className="w-5 h-5 text-slate-400" /></button>
             </div>
+
+            {editCardId && editingCardObj && (
+              <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-3">
+                <button
+                  type="button"
+                  onClick={() => setEditModalTab("EDIT")}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
+                    editModalTab === "EDIT"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Edit Info Item
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditModalTab("RESTOCK")}
+                  className={`py-1.5 px-2 rounded-lg text-xs font-bold transition ${
+                    editModalTab === "RESTOCK"
+                      ? "bg-white text-emerald-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  + Tambah Stok Baru
+                </button>
+              </div>
+            )}
+
+            {editCardId && editingCardObj && editModalTab === "RESTOCK" ? (() => {
+              const prevTotal = getCardTotalUnits(editingCardObj, sales, trades);
+              const prevActive = Math.max(0, Number(editingCardObj.quantity || 0));
+              const prevSold = Math.max(0, prevTotal - prevActive);
+              const prevBaseCost = getCardTotalBaseCost(editingCardObj, prevTotal);
+              const addQtyNum = Math.max(1, parseInt(String(rQty || "").replace(/\D/g, ""), 10) || 1);
+              const addPriceNum = parseDots(rBuy);
+              const nextActive = prevActive + addQtyNum;
+              const nextTotal = prevTotal + addQtyNum;
+              const nextBaseCost = prevBaseCost + addPriceNum * addQtyNum;
+              const linkedBatch = editingCardObj.batchId
+                ? batches.find((b) => b.id === editingCardObj.batchId)
+                : null;
+              const batchShipTotal = linkedBatch
+                ? sumBatchShipping(getBatchShippingLegs(linkedBatch, TODAY))
+                : 0;
+              const otherBatchUnits = editingCardObj.batchId
+                ? cards
+                    .filter((c) => c.batchId === editingCardObj.batchId && c.id !== editingCardObj.id)
+                    .reduce((s, c) => s + getCardTotalUnits(c, sales, trades), 0)
+                : 0;
+              const estShipPerUnit =
+                linkedBatch && otherBatchUnits + nextTotal > 0
+                  ? Math.round(batchShipTotal / (otherBatchUnits + nextTotal))
+                  : 0;
+              const estAvgUnit = Math.round(
+                (nextBaseCost + nextTotal * estShipPerUnit) / Math.max(1, nextTotal)
+              );
+              const lots =
+                Array.isArray(editingCardObj.purchaseLots) && editingCardObj.purchaseLots.length > 0
+                  ? editingCardObj.purchaseLots
+                  : [
+                      {
+                        date: editingCardObj.date || TODAY,
+                        qty: prevTotal,
+                        unitPrice: Number(editingCardObj.baseBuyPrice || 0),
+                      },
+                    ];
+
+              return (
+                <form onSubmit={handleRestockCard} className="space-y-3 text-xs">
+                  {/* Current card summary */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-extrabold text-slate-900 truncate">{editingCardObj.name}</p>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700 shrink-0">
+                        Stok x{prevActive}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {editingCardObj.condition} · {editingCardObj.tcg}
+                      {linkedBatch ? ` · Batch: ${linkedBatch.name}` : " · Tanpa Batch"}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Total unit: <b>{prevTotal}</b> ({prevActive} aktif{prevSold > 0 ? `, ${prevSold} Sold` : ""})
+                      {" · "}Modal sekarang: <b>{formatIDR(editingCardObj.buyPrice)}/unit</b>
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Tanggal Beli</label>
+                      <input
+                        type="date"
+                        required
+                        value={rDate}
+                        onChange={(e) => setRDate(e.target.value)}
+                        className="w-full border rounded-xl px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">Tambah Qty *</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        required
+                        value={rQty}
+                        onChange={(e) => setRQty(e.target.value.replace(/\D/g, ""))}
+                        onBlur={() => {
+                          const n = parseInt(String(rQty || "").replace(/\D/g, ""), 10);
+                          if (!n || n < 1) setRQty("1");
+                        }}
+                        placeholder="1"
+                        className="w-full border rounded-xl px-3 py-2 font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                        Harga Beli Baru / Unit (Rp) *
+                      </label>
+                      <input
+                        required
+                        value={rBuy}
+                        onChange={(e) => setRBuy(formatDots(e.target.value))}
+                        placeholder="Contoh: 1.200.000"
+                        className="w-full border rounded-xl px-3 py-2 font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                        Target Jual / Unit (Rp)
+                      </label>
+                      <input
+                        value={rTarget}
+                        onChange={(e) => setRTarget(formatDots(e.target.value))}
+                        placeholder="Opsional"
+                        className="w-full border rounded-xl px-3 py-2 font-semibold"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Live Average Preview */}
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-[11px] text-emerald-950 space-y-1">
+                    <p className="font-extrabold text-emerald-800">Preview Setelah Ditambah:</p>
+                    <div className="flex justify-between">
+                      <span>Stok Aktif:</span>
+                      <span className="font-bold">x{prevActive} → x{nextActive} (+{addQtyNum})</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Total Unit (termasuk Sold):</span>
+                      <span className="font-bold">{prevTotal} → {nextTotal} unit</span>
+                    </div>
+                    {addPriceNum > 0 && (
+                      <>
+                        <div className="flex justify-between">
+                          <span>Modal Rata-rata Baru:</span>
+                          <span className="font-extrabold text-emerald-700">
+                            {formatIDR(estAvgUnit)}/unit
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-slate-600">
+                          <span>Mutasi Pengeluaran Baru:</span>
+                          <span className="font-bold text-rose-600">-{formatIDR(addPriceNum * addQtyNum)}</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Purchase history breakdown */}
+                  {lots.length > 0 && (
+                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                        Riwayat Pembelian Item Ini ({lots.length}x)
+                      </p>
+                      <div className="space-y-0.5 max-h-24 overflow-y-auto">
+                        {lots.map((l: any, i: number) => (
+                          <div key={i} className="flex justify-between text-[10px] text-slate-600">
+                            <span>{i + 1}. {l.date || "-"} · x{l.qty}</span>
+                            <span className="font-bold text-slate-800">{formatIDR(l.unitPrice)}/unit</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl transition"
+                  >
+                    Tambah +{addQtyNum} Stok & Hitung Rata-Rata
+                  </button>
+                </form>
+              );
+            })() : (
             <form onSubmit={handleSaveCard} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -4257,9 +4566,11 @@ export default function KoiCardShopApp() {
                   : "Simpan"}
               </button>
             </form>
+            )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL SOLD (TAMBAH & EDIT) */}
       {sellTarget && (() => {
