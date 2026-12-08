@@ -1166,14 +1166,18 @@ export default function KoiCardShopApp() {
     setSellTarget(sale);
     setSDate(sale.date || TODAY);
     setSQty(String(sale.quantity || 1));
-    setSPrice(formatDots(sale.soldPrice));
+    const existingTotalSold =
+      sale.totalSoldPrice != null
+        ? Number(sale.totalSoldPrice)
+        : Math.round(Number(sale.soldPrice || 0) * Math.max(1, Number(sale.quantity || 1)));
+    setSPrice(formatDots(existingTotalSold));
     setSBuy(formatDots(sale.buyPrice));
   }
 
   function handleConfirmSell(e: React.FormEvent) {
     e.preventDefault();
     if (!sellTarget) return;
-    const soldPrice = parseDots(sPrice);
+    const totalSoldPrice = parseDots(sPrice);
 
     if (editSaleId) {
       const oldSale = sales.find((s) => s.id === editSaleId);
@@ -1186,13 +1190,22 @@ export default function KoiCardShopApp() {
       const maxEditableQty = parentCard
         ? Number(parentCard.quantity || 0) + Number(oldSale.quantity || 1)
         : 9999;
-      const qty = Math.min(maxEditableQty, Math.max(1, Number(sQty || 1)));
+      const parsedSQty = parseInt(String(sQty || "").replace(/\D/g, ""), 10);
+      const qty = Math.min(maxEditableQty, Math.max(1, Number.isFinite(parsedSQty) ? parsedSQty : 1));
       const qtyDiff = qty - Number(oldSale.quantity || 1);
       const buyPrice = parseDots(sBuy);
+      const unitSoldPrice = Math.round(totalSoldPrice / Math.max(1, qty));
 
       const nextSales = sales.map((s) =>
         s.id === editSaleId
-          ? { ...s, date: sDate || TODAY, quantity: qty, soldPrice, buyPrice }
+          ? {
+              ...s,
+              date: sDate || TODAY,
+              quantity: qty,
+              soldPrice: unitSoldPrice,
+              totalSoldPrice,
+              buyPrice,
+            }
           : s
       );
       const nextCards = parentCard
@@ -1207,7 +1220,7 @@ export default function KoiCardShopApp() {
         t.id === "tx_" + editSaleId
           ? {
               ...t,
-              amount: soldPrice * qty,
+              amount: totalSoldPrice,
               date: sDate || TODAY,
               desc: `Terjual ${oldSale.cardName} x${qty}`,
             }
@@ -1223,19 +1236,32 @@ export default function KoiCardShopApp() {
       return;
     }
 
-    const qty = Math.min(sellTarget.quantity, Math.max(1, Number(sQty || 1)));
+    const parsedNewQty = parseInt(String(sQty || "").replace(/\D/g, ""), 10);
+    const qty = Math.min(sellTarget.quantity, Math.max(1, Number.isFinite(parsedNewQty) ? parsedNewQty : 1));
+    const unitSoldPrice = Math.round(totalSoldPrice / Math.max(1, qty));
     const saleId = "s_" + Date.now();
 
     const newSale = {
-      id: saleId, cardId: sellTarget.id, batchId: sellTarget.batchId, productKey: sellTarget.productKey,
-      cardName: sellTarget.name, set: sellTarget.set, cardType: sellTarget.cardType, condition: sellTarget.condition,
-      imageUrl: sellTarget.imageUrl, quantity: qty, date: sDate || TODAY, buyPrice: sellTarget.buyPrice, soldPrice,
+      id: saleId,
+      cardId: sellTarget.id,
+      batchId: sellTarget.batchId,
+      productKey: sellTarget.productKey,
+      cardName: sellTarget.name,
+      set: sellTarget.set,
+      cardType: sellTarget.cardType,
+      condition: sellTarget.condition,
+      imageUrl: sellTarget.imageUrl,
+      quantity: qty,
+      date: sDate || TODAY,
+      buyPrice: sellTarget.buyPrice,
+      soldPrice: unitSoldPrice,
+      totalSoldPrice,
     };
     const nextCards = cards.map((c) =>
       c.id === sellTarget.id ? { ...c, quantity: c.quantity - qty, status: c.quantity - qty <= 0 ? "SOLD" : "AVAILABLE" } : c
     );
     const nextTx = [
-      { id: "tx_" + saleId, type: "INCOME", category: "Penjualan TCG", amount: soldPrice * qty, date: sDate || TODAY, desc: `Terjual ${sellTarget.name} x${qty}`, referenceId: saleId, referenceType: "CARD_SALE" },
+      { id: "tx_" + saleId, type: "INCOME", category: "Penjualan TCG", amount: totalSoldPrice, date: sDate || TODAY, desc: `Terjual ${sellTarget.name} x${qty}`, referenceId: saleId, referenceType: "CARD_SALE" },
       ...transactions,
     ];
     setCards(nextCards);
@@ -3214,20 +3240,28 @@ export default function KoiCardShopApp() {
                     onClick={() =>
                       exportExcel(
                         "sold",
-                        visibleSoldItems.map((s) => ({
-                          Tanggal: s.date,
-                          Tipe: s.isTrade ? "Trade" : "Sold",
-                          Nama: s.cardName,
-                          Kondisi: s.condition,
-                          Qty: s.quantity,
-                          Modal: s.buyPrice,
-                          "Harga / Nilai Trade": s.soldPrice,
-                          "Profit / Margin": (s.soldPrice - s.buyPrice) * s.quantity,
-                          "Partner Trade": s.isTrade ? s.tradePartner || "-" : "-",
-                          "Catatan Trade": s.isTrade
-                            ? [s.tradeSummary, s.tradeNote].filter(Boolean).join(" | ")
-                            : "-",
-                        }))
+                        visibleSoldItems.map((s) => {
+                          const qtyNum = Math.max(1, Number(s.quantity || 1));
+                          const totalSold =
+                            s.totalSoldPrice != null
+                              ? Number(s.totalSoldPrice)
+                              : Number(s.soldPrice || 0) * qtyNum;
+                          const totalBuy = Number(s.buyPrice || 0) * qtyNum;
+                          return {
+                            Tanggal: s.date,
+                            Tipe: s.isTrade ? "Trade" : "Sold",
+                            Nama: s.cardName,
+                            Kondisi: s.condition,
+                            Qty: qtyNum,
+                            "Total Modal": totalBuy,
+                            "Total Sold / Nilai Trade": totalSold,
+                            "Profit / Margin": totalSold - totalBuy,
+                            "Partner Trade": s.isTrade ? s.tradePartner || "-" : "-",
+                            "Catatan Trade": s.isTrade
+                              ? [s.tradeSummary, s.tradeNote].filter(Boolean).join(" | ")
+                              : "-",
+                          };
+                        })
                       )
                     }
                     className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition"
@@ -3283,7 +3317,13 @@ export default function KoiCardShopApp() {
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                     {visibleSoldItems.map((s) => {
-                      const p = (s.soldPrice - s.buyPrice) * s.quantity;
+                      const qtyNum = Math.max(1, Number(s.quantity || 1));
+                      const saleTotal =
+                        s.totalSoldPrice != null
+                          ? Number(s.totalSoldPrice)
+                          : Number(s.soldPrice || 0) * qtyNum;
+                      const unitSoldDisplay = Math.round(saleTotal / qtyNum);
+                      const p = saleTotal - Number(s.buyPrice || 0) * qtyNum;
                       const linkedTrade = s.isTrade && s.tradeId
                         ? trades.find((tr) => tr.id === s.tradeId)
                         : null;
@@ -3306,13 +3346,16 @@ export default function KoiCardShopApp() {
                                   </span>
                                 )}
                                 <h3 className="text-xs sm:text-sm font-bold truncate">
-                                  {s.cardName} x{s.quantity}
+                                  {s.cardName} x{qtyNum}
                                 </h3>
                               </div>
                               <p className="text-[11px] text-slate-500">{s.date} · {s.condition}</p>
                               <p className="text-[11px] mt-1">
-                                {s.isTrade ? "Nilai Trade: " : "Sold: "}
-                                <b>{formatIDR(s.soldPrice)}</b>
+                                {s.isTrade ? "Total Nilai Trade: " : "Total Sold: "}
+                                <b>{formatIDR(saleTotal)}</b>
+                                {qtyNum > 1 && (
+                                  <span className="text-[10px] text-slate-400"> ({formatIDR(unitSoldDisplay)}/unit)</span>
+                                )}
                                 <br />
                                 {s.isTrade ? "Selisih vs Modal: " : "Profit: "}
                                 <b className={p >= 0 ? "text-emerald-600" : "text-rose-600"}>
@@ -3350,8 +3393,8 @@ export default function KoiCardShopApp() {
                                     setDeleteConfirm({
                                       type: "sale",
                                       id: s.id,
-                                      name: `${s.cardName} (x${s.quantity})`,
-                                      detail: `${s.condition} · Sold ${formatIDR(s.soldPrice * s.quantity)}`,
+                                      name: `${s.cardName} (x${qtyNum})`,
+                                      detail: `${s.condition} · Total Sold ${formatIDR(saleTotal)}`,
                                     });
                                   }
                                 }}
@@ -3440,10 +3483,14 @@ export default function KoiCardShopApp() {
           const realizedTradeSales = sales.filter(
             (s) => !s.isTrade && s.cardId && tradeCreatedCardIds.has(s.cardId)
           );
-          const realizedTradeProfit = realizedTradeSales.reduce(
-            (sum, s) => sum + (Number(s.soldPrice || 0) - Number(s.buyPrice || 0)) * Math.max(1, Number(s.quantity || 1)),
-            0
-          );
+          const realizedTradeProfit = realizedTradeSales.reduce((sum, s) => {
+            const qtyNum = Math.max(1, Number(s.quantity || 1));
+            const totalSold =
+              s.totalSoldPrice != null
+                ? Number(s.totalSoldPrice)
+                : Number(s.soldPrice || 0) * qtyNum;
+            return sum + (totalSold - Number(s.buyPrice || 0) * qtyNum);
+          }, 0);
 
           const getTxSourceInfo = (t: any) => {
             const refType = String(t.referenceType || "");
@@ -4267,8 +4314,51 @@ export default function KoiCardShopApp() {
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Harga Sold / Unit (Rp) *</label>
-                  <input required value={sPrice} onChange={(e) => setSPrice(formatDots(e.target.value))} className="w-full border rounded-xl px-3 py-2 font-semibold" />
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                    Total Harga Sold (Rp) *
+                  </label>
+                  <input
+                    required
+                    value={sPrice}
+                    onChange={(e) => setSPrice(formatDots(e.target.value))}
+                    placeholder="Masukkan total uang yang diterima"
+                    className="w-full border rounded-xl px-3 py-2 font-semibold"
+                  />
+                  {(() => {
+                    const qtyPreview = Math.min(
+                      maxQtyAllowed,
+                      Math.max(1, parseInt(String(sQty || "").replace(/\D/g, ""), 10) || 1)
+                    );
+                    const totalPreview = parseDots(sPrice);
+                    const unitBuyPreview = editSaleId
+                      ? parseDots(sBuy)
+                      : Number(sellTarget.buyPrice || 0);
+                    const totalModalPreview = unitBuyPreview * qtyPreview;
+                    const estProfitPreview = totalPreview - totalModalPreview;
+                    return (
+                      <div className="mt-1.5 bg-slate-50 border border-slate-200/80 rounded-xl px-2.5 py-2 text-[11px] space-y-0.5">
+                        {qtyPreview > 1 && totalPreview > 0 && (
+                          <div className="flex items-center justify-between text-slate-600">
+                            <span>Harga per unit:</span>
+                            <span className="font-bold text-slate-900">
+                              ≈ {formatIDR(Math.round(totalPreview / qtyPreview))}/unit
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>Total Modal (x{qtyPreview}):</span>
+                          <span className="font-bold text-slate-800">{formatIDR(totalModalPreview)}</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-600">Est. Profit:</span>
+                          <span className={`font-extrabold ${estProfitPreview >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                            {estProfitPreview >= 0 ? "+" : ""}
+                            {formatIDR(estProfitPreview)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 {editSaleId && (
                   <div>
