@@ -1077,15 +1077,17 @@ export default function TradeModal({
                         <div className="col-span-4 flex items-center gap-1">
                           <span className="text-[10px] font-bold text-slate-400">Qty</span>
                           <input
-                            type="number"
-                            min={1}
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
                             required
                             value={item.quantity}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const digits = e.target.value.replace(/\D/g, "");
                               updateIncoming(item.tempId, {
-                                quantity: Math.max(1, Number(e.target.value || 1)),
-                              })
-                            }
+                                quantity: Math.max(1, parseInt(digits || "1", 10) || 1),
+                              });
+                            }}
                             className="w-full border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-bold text-center outline-none focus:border-emerald-500"
                           />
                         </div>

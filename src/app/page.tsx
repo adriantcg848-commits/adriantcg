@@ -783,7 +783,8 @@ export default function KoiCardShopApp() {
   function handleSaveCard(e: React.FormEvent) {
     e.preventDefault();
     const cond = fCat === "SLAB" ? `${fComp} ${fGradeVal}` : fCat === "BOX" ? "Sealed Box" : fCat === "PACK" ? "Booster Pack" : "RAW";
-    const qty = Math.max(1, Number(fQty || 1));
+    const parsedQty = parseInt(String(fQty ?? "").replace(/\D/g, ""), 10);
+    const qty = Math.max(1, Number.isFinite(parsedQty) ? parsedQty : 1);
     const baseBuyPrice = parseDots(fBuy);
     const targetPrice = parseDots(fTarget);
     const productKey = makeProductKey(fCat, fName, cond);
@@ -4057,7 +4058,20 @@ export default function KoiCardShopApp() {
                 </div>
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-500 mb-1">Qty *</label>
-                  <input type="number" min="1" required value={fQty} onChange={(e) => setFQty(e.target.value)} className="w-full border rounded-xl px-3 py-2 font-bold" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    required
+                    value={fQty}
+                    onChange={(e) => setFQty(e.target.value.replace(/\D/g, ""))}
+                    onBlur={() => {
+                      const n = parseInt(String(fQty || "").replace(/\D/g, ""), 10);
+                      if (!n || n < 1) setFQty("1");
+                    }}
+                    placeholder="1"
+                    className="w-full border rounded-xl px-3 py-2 font-bold"
+                  />
                 </div>
               </div>
 
@@ -4125,12 +4139,41 @@ export default function KoiCardShopApp() {
                     : null;
                 if (matchInBatch) {
                   const prevTotal = getCardTotalUnits(matchInBatch, sales, trades);
-                  const prevSold = Math.max(0, prevTotal - Math.max(0, Number(matchInBatch.quantity || 0)));
+                  const prevActive = Math.max(0, Number(matchInBatch.quantity || 0));
+                  const prevSold = Math.max(0, prevTotal - prevActive);
+                  const prevBaseCost = getCardTotalBaseCost(matchInBatch, prevTotal);
+                  const addQty = Math.max(1, parseInt(String(fQty || "").replace(/\D/g, ""), 10) || 1);
+                  const addUnitPrice = parseDots(fBuy);
+                  const nextActive = prevActive + addQty;
+                  const nextTotal = prevTotal + addQty;
+                  const nextBaseCost = prevBaseCost + addUnitPrice * addQty;
+                  const selBatch = batches.find((b) => b.id === fBatch);
+                  const batchShipTotal = selBatch ? sumBatchShipping(getBatchShippingLegs(selBatch, TODAY)) : 0;
+                  const otherBatchUnits = cards
+                    .filter((c) => c.batchId === fBatch && c.id !== matchInBatch.id)
+                    .reduce((s, c) => s + getCardTotalUnits(c, sales, trades), 0);
+                  const estShipPerUnit =
+                    otherBatchUnits + nextTotal > 0
+                      ? Math.round(batchShipTotal / (otherBatchUnits + nextTotal))
+                      : 0;
+                  const estAvgUnit = Math.round((nextBaseCost + nextTotal * estShipPerUnit) / Math.max(1, nextTotal));
                   return (
-                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-[11px] text-blue-900">
-                      <b>Otomatis Digabung jadi 1 Kartu:</b> &ldquo;{matchInBatch.name}&rdquo; sudah ada di batch ini
-                      ({prevTotal} unit total{prevSold > 0 ? `, ${prevSold} sudah Sold` : ""}). Qty akan bertambah &
-                      modal langsung dirata-ratakan dari <b>seluruh unit termasuk yang sudah Sold</b>.
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-[11px] text-blue-950 space-y-1">
+                      <p className="font-bold text-blue-900">
+                        Otomatis Digabung ke &ldquo;{matchInBatch.name}&rdquo; (1 Kartu):
+                      </p>
+                      <p>
+                        • Sebelumnya: <b>{prevTotal} unit</b> ({prevActive} stok{prevSold > 0 ? `, ${prevSold} Sold` : ""})
+                        {" · "}Ditambah: <b>+{addQty} unit</b>
+                      </p>
+                      <p>
+                        • Hasil: Stok aktif <b>x{nextActive}</b> (total {nextTotal} unit)
+                        {addUnitPrice > 0 && (
+                          <>
+                            {" · "}Est. Modal Rata-rata: <b className="text-blue-700">{formatIDR(estAvgUnit)}/unit</b>
+                          </>
+                        )}
+                      </p>
                     </div>
                   );
                 }
@@ -4141,7 +4184,31 @@ export default function KoiCardShopApp() {
                 );
               })()}
 
-              <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">Simpan</button>
+              <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">
+                {editCardId
+                  ? "Simpan Perubahan"
+                  : fBatch &&
+                    fName.trim() &&
+                    cards.some(
+                      (c) =>
+                        (c.batchId || "") === fBatch &&
+                        c.tcg === fTcg &&
+                        getCardNormalizedProductKey(c) ===
+                          makeProductKey(
+                            fCat,
+                            fName,
+                            fCat === "SLAB"
+                              ? `${fComp} ${fGradeVal}`
+                              : fCat === "BOX"
+                              ? "Sealed Box"
+                              : fCat === "PACK"
+                              ? "Booster Pack"
+                              : "RAW"
+                          )
+                    )
+                  ? `Gabung +${Math.max(1, parseInt(String(fQty || "").replace(/\D/g, ""), 10) || 1)} Unit & Hitung Rata-Rata`
+                  : "Simpan"}
+              </button>
             </form>
           </div>
         </div>
@@ -4183,7 +4250,20 @@ export default function KoiCardShopApp() {
                     <label className="block text-[10px] font-semibold text-slate-500 mb-1">
                       Qty {maxQtyAllowed < 9999 ? `(maks ${maxQtyAllowed})` : ""}
                     </label>
-                    <input type="number" min="1" max={maxQtyAllowed} required value={sQty} onChange={(e) => setSQty(e.target.value)} className="w-full border rounded-xl px-3 py-2 font-bold" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      required
+                      value={sQty}
+                      onChange={(e) => setSQty(e.target.value.replace(/\D/g, ""))}
+                      onBlur={() => {
+                        const n = parseInt(String(sQty || "").replace(/\D/g, ""), 10);
+                        if (!n || n < 1) setSQty("1");
+                        else if (n > maxQtyAllowed) setSQty(String(maxQtyAllowed));
+                      }}
+                      className="w-full border rounded-xl px-3 py-2 font-bold"
+                    />
                   </div>
                 </div>
                 <div>

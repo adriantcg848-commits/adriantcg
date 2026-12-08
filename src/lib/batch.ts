@@ -76,7 +76,12 @@ export function getCardTotalBaseCost(card: any, totalUnits: number): number {
       return lotCost;
     }
   }
-  if (typeof card?.totalBaseCost === "number" && Number.isFinite(card.totalBaseCost) && card.totalBaseCost >= 0) {
+  if (
+    typeof card?.totalBaseCost === "number" &&
+    Number.isFinite(card.totalBaseCost) &&
+    card.totalBaseCost >= 0 &&
+    Number(card?.initialQuantity || 0) === totalUnits
+  ) {
     return card.totalBaseCost;
   }
   return Math.max(0, Number(card?.baseBuyPrice || 0)) * Math.max(1, totalUnits);
