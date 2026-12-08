@@ -1,12 +1,16 @@
--- Jalankan sekali di Supabase SQL Editor untuk sinkronisasi Collection, List Sold, Keuangan & Batch antar perangkat (Laptop & HP)
+-- Jalankan sekali di Supabase SQL Editor untuk sinkronisasi Collection, List Sold, Keuangan, Batch & Trade antar perangkat (Laptop & HP)
 create table if not exists public.user_vault (
   vault_id text primary key,
   cards jsonb not null default '[]'::jsonb,
   sales jsonb not null default '[]'::jsonb,
   transactions jsonb not null default '[]'::jsonb,
   batches jsonb not null default '[]'::jsonb,
+  trades jsonb not null default '[]'::jsonb,
   updated_at timestamptz not null default now()
 );
+
+-- Jika tabel user_vault sudah dibuat sebelumnya, jalankan baris ini untuk menambahkan kolom trades
+alter table public.user_vault add column if not exists trades jsonb not null default '[]'::jsonb;
 
 alter table public.user_vault enable row level security;
 

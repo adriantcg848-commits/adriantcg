@@ -5,13 +5,21 @@ import {
   Home, Box, Plus, ReceiptText, Wallet, Search, X, ChevronLeft,
   ChevronRight, TrendingUp, Layers, Package, Pencil, Trash2,
   Download, Lock, ExternalLink, Loader2, Upload, Image as ImageIcon, ZoomIn, RefreshCw,
-  BarChart3, AlertTriangle
+  BarChart3, AlertTriangle, ArrowLeftRight
 } from "lucide-react";
 import { detectCardLanguage } from "@/lib/card-lang";
 import {
   extractVariantFromName,
   getVariantBadgeClass,
 } from "@/lib/card-variant";
+import {
+  TradeRecord,
+  TradeSubmitPayload,
+  applyTradeToVault,
+  undoTradeInVault,
+} from "@/lib/trade";
+import TradeModal from "@/components/TradeModal";
+import TradeHistoryView from "@/components/TradeHistoryView";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const CURRENT_MONTH = TODAY.slice(0, 7);
@@ -126,21 +134,42 @@ function upgradeCardImage(rawUrl: string) {
   return url;
 }
 
-function cleanOrphanedTransactions(nextCards: any[], nextSales: any[], nextTx: any[]) {
+function cleanOrphanedTransactions(
+  nextCards: any[],
+  nextSales: any[],
+  nextTx: any[],
+  nextTrades: TradeRecord[] = []
+) {
   const activeCardIds = new Set(
     nextCards
       .filter((c) => c.status === "AVAILABLE" && Number(c.quantity || 0) > 0)
       .map((c) => c.id)
   );
+  const tradedCardIds = new Set<string>(
+    nextCards.filter((c) => c.status === "TRADED").map((c) => c.id)
+  );
+  for (const tr of nextTrades) {
+    for (const g of tr.givenItems || []) {
+      if (g.cardId) tradedCardIds.add(g.cardId);
+    }
+  }
   const soldCardIds = new Set(nextSales.map((s) => s.cardId).filter(Boolean));
   const activeSaleIds = new Set(nextSales.map((s) => s.id));
+  const activeTradeIds = new Set(nextTrades.map((tr) => tr.id));
 
   return nextTx.filter((t) => {
     if (t.referenceType === "CARD_PURCHASE" && t.referenceId) {
-      return activeCardIds.has(t.referenceId) || soldCardIds.has(t.referenceId);
+      return (
+        activeCardIds.has(t.referenceId) ||
+        soldCardIds.has(t.referenceId) ||
+        tradedCardIds.has(t.referenceId)
+      );
     }
     if (t.referenceType === "CARD_SALE" && t.referenceId) {
       return activeSaleIds.has(t.referenceId);
+    }
+    if (t.referenceType === "TRADE_CASH" && t.referenceId) {
+      return activeTradeIds.size === 0 ? true : activeTradeIds.has(t.referenceId);
     }
     return true;
   });
@@ -151,6 +180,7 @@ export default function KoiCardShopApp() {
   const [sales, setSales] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
+  const [trades, setTrades] = useState<TradeRecord[]>([]);
   const [hydrated, setHydrated] = useState(false);
 
   const [tab, setTab] = useState<"home" | "collection" | "sold" | "finance">("home");
@@ -190,7 +220,7 @@ export default function KoiCardShopApp() {
   const [marketRefreshTick, setMarketRefreshTick] = useState(0);
   const [zoomedImg, setZoomedImg] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{
-    type: "card" | "sale" | "tx";
+    type: "card" | "sale" | "tx" | "trade";
     id: string;
     name: string;
     detail?: string;
@@ -200,10 +230,13 @@ export default function KoiCardShopApp() {
 
   const savedScrollYRef = useRef<number>(0);
 
-  // Collection filters
+  // Collection filters & Trade modal state
+  const [colSubTab, setColSubTab] = useState<"STOCK" | "TRADES">("STOCK");
   const [colSearch, setColSearch] = useState("");
   const [colTcg, setColTcg] = useState("Semua TCG");
   const [colCat, setColCat] = useState("ALL");
+  const [showTradeModal, setShowTradeModal] = useState(false);
+  const [tradeInitialCardId, setTradeInitialCardId] = useState<string | null>(null);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -246,7 +279,13 @@ export default function KoiCardShopApp() {
   const lastRemoteUpdatedRef = useRef<string>("");
 
   const pushVaultToCloud = useCallback(
-    async (nextCards: any[], nextSales: any[], nextTx: any[], nextBatches: any[]) => {
+    async (
+      nextCards: any[],
+      nextSales: any[],
+      nextTx: any[],
+      nextBatches: any[],
+      nextTrades: TradeRecord[] = []
+    ) => {
       try {
         const res = await fetch("/api/sync", {
           method: "POST",
@@ -257,6 +296,7 @@ export default function KoiCardShopApp() {
             sales: nextSales,
             transactions: nextTx,
             batches: nextBatches,
+            trades: nextTrades,
           }),
         });
         const json = await res.json();
@@ -284,27 +324,40 @@ export default function KoiCardShopApp() {
         const rSales = Array.isArray(remote.sales) ? remote.sales : [];
         const rTx = Array.isArray(remote.transactions) ? remote.transactions : [];
         const rBatches = Array.isArray(remote.batches) ? remote.batches : [];
+        const rTrades: TradeRecord[] = Array.isArray(remote.trades) ? remote.trades : [];
+        const remoteSupportsTrades = remote.tradesColumnReady !== false;
         const remoteHasData =
           Boolean(remote.exists) &&
-          (rCards.length > 0 || rSales.length > 0 || rTx.length > 0 || rBatches.length > 0);
+          (rCards.length > 0 ||
+            rSales.length > 0 ||
+            rTx.length > 0 ||
+            rBatches.length > 0 ||
+            rTrades.length > 0);
 
         if (isInitial) {
           let lCards: any[] = [];
           let lSales: any[] = [];
           let lTx: any[] = [];
           let lBatches: any[] = [];
+          let lTrades: TradeRecord[] = [];
           try {
             lCards = JSON.parse(localStorage.getItem("tcgvault_v31_cards") || "[]");
             lSales = JSON.parse(localStorage.getItem("tcgvault_v31_sales") || "[]");
             lTx = JSON.parse(localStorage.getItem("tcgvault_v31_tx") || "[]");
             lBatches = JSON.parse(localStorage.getItem("tcgvault_v31_batches") || "[]");
+            lTrades = JSON.parse(localStorage.getItem("tcgvault_v31_trades") || "[]");
           } catch {}
-          lTx = cleanOrphanedTransactions(lCards, lSales, lTx);
+          lTx = cleanOrphanedTransactions(lCards, lSales, lTx, lTrades);
           const localHasData =
-            lCards.length > 0 || lSales.length > 0 || lTx.length > 0 || lBatches.length > 0;
+            lCards.length > 0 ||
+            lSales.length > 0 ||
+            lTx.length > 0 ||
+            lBatches.length > 0 ||
+            lTrades.length > 0;
 
           if (remoteHasData) {
-            const cleanedRTx = cleanOrphanedTransactions(rCards, rSales, rTx);
+            const effectiveTrades = remoteSupportsTrades ? rTrades : lTrades;
+            const cleanedRTx = cleanOrphanedTransactions(rCards, rSales, rTx, effectiveTrades);
             const hadOrphans = cleanedRTx.length !== rTx.length;
             skipNextPushRef.current = !hadOrphans;
             lastRemoteUpdatedRef.current = String(remote.updated_at || "");
@@ -312,16 +365,20 @@ export default function KoiCardShopApp() {
             setSales(rSales);
             setTransactions(cleanedRTx);
             setBatches(rBatches);
+            if (remoteSupportsTrades) {
+              setTrades(rTrades);
+              localStorage.setItem("tcgvault_v31_trades", JSON.stringify(rTrades));
+            }
             localStorage.setItem("tcgvault_v31_cards", JSON.stringify(rCards));
             localStorage.setItem("tcgvault_v31_sales", JSON.stringify(rSales));
             localStorage.setItem("tcgvault_v31_tx", JSON.stringify(cleanedRTx));
             localStorage.setItem("tcgvault_v31_batches", JSON.stringify(rBatches));
             if (hadOrphans) {
-              await pushVaultToCloud(rCards, rSales, cleanedRTx, rBatches);
+              await pushVaultToCloud(rCards, rSales, cleanedRTx, rBatches, effectiveTrades);
             }
           } else if (localHasData) {
             // Migrasi otomatis data lama di laptop ke Supabase
-            await pushVaultToCloud(lCards, lSales, lTx, lBatches);
+            await pushVaultToCloud(lCards, lSales, lTx, lBatches, lTrades);
           }
           syncReadyRef.current = true;
           return;
@@ -336,6 +393,10 @@ export default function KoiCardShopApp() {
           setSales(rSales);
           setTransactions(rTx);
           setBatches(rBatches);
+          if (remoteSupportsTrades) {
+            setTrades(rTrades);
+            localStorage.setItem("tcgvault_v31_trades", JSON.stringify(rTrades));
+          }
           localStorage.setItem("tcgvault_v31_cards", JSON.stringify(rCards));
           localStorage.setItem("tcgvault_v31_sales", JSON.stringify(rSales));
           localStorage.setItem("tcgvault_v31_tx", JSON.stringify(rTx));
@@ -352,15 +413,18 @@ export default function KoiCardShopApp() {
     try {
       const initCards = JSON.parse(localStorage.getItem("tcgvault_v31_cards") || "[]");
       const initSales = JSON.parse(localStorage.getItem("tcgvault_v31_sales") || "[]");
+      const initTrades = JSON.parse(localStorage.getItem("tcgvault_v31_trades") || "[]");
       const initTx = cleanOrphanedTransactions(
         initCards,
         initSales,
-        JSON.parse(localStorage.getItem("tcgvault_v31_tx") || "[]")
+        JSON.parse(localStorage.getItem("tcgvault_v31_tx") || "[]"),
+        initTrades
       );
       setCards(initCards);
       setSales(initSales);
       setTransactions(initTx);
       setBatches(JSON.parse(localStorage.getItem("tcgvault_v31_batches") || "[]"));
+      setTrades(initTrades);
     } catch {}
     setHydrated(true);
     pullVaultFromCloud(true);
@@ -391,6 +455,7 @@ export default function KoiCardShopApp() {
     localStorage.setItem("tcgvault_v31_sales", JSON.stringify(sales));
     localStorage.setItem("tcgvault_v31_tx", JSON.stringify(transactions));
     localStorage.setItem("tcgvault_v31_batches", JSON.stringify(batches));
+    localStorage.setItem("tcgvault_v31_trades", JSON.stringify(trades));
 
     if (!syncReadyRef.current) return;
     if (skipNextPushRef.current) {
@@ -399,10 +464,10 @@ export default function KoiCardShopApp() {
     }
 
     const timer = setTimeout(() => {
-      pushVaultToCloud(cards, sales, transactions, batches);
+      pushVaultToCloud(cards, sales, transactions, batches, trades);
     }, 350);
     return () => clearTimeout(timer);
-  }, [cards, sales, transactions, batches, hydrated, pushVaultToCloud]);
+  }, [cards, sales, transactions, batches, trades, hydrated, pushVaultToCloud]);
 
   // Safe, abortable & cached catalog search
   const runCatalogSearch = useCallback(async (q: string, tcgFilter: string, langFilter: string, force = false) => {
@@ -761,9 +826,47 @@ export default function KoiCardShopApp() {
         !(t.referenceId === cardId && t.referenceType === "CARD_PURCHASE") &&
         t.id !== "tx_" + cardId
     );
-    const nextTx = cleanOrphanedTransactions(nextCards, sales, rawNextTx);
+    const nextTx = cleanOrphanedTransactions(nextCards, sales, rawNextTx, trades);
     recalcBatchAndAvg(nextCards, sales, nextTx, batches, target?.batchId || undefined);
     notify("Item & catatan modalnya dihapus.");
+  }
+
+  function openTradeModal(cardId: string | null = null) {
+    if (activeCards.length === 0) {
+      notify("Collection aktif masih kosong. Tambah kartu dulu sebelum trade.");
+      return;
+    }
+    setTradeInitialCardId(cardId);
+    setShowTradeModal(true);
+  }
+
+  function handleConfirmTrade(payload: TradeSubmitPayload) {
+    const { nextCards, nextTx, nextTrades } = applyTradeToVault(
+      cards,
+      transactions,
+      trades,
+      payload
+    );
+    setCards(nextCards);
+    setTransactions(nextTx);
+    setTrades(nextTrades);
+    setShowTradeModal(false);
+    setTradeInitialCardId(null);
+    setTab("collection");
+    setPage("collection");
+    notify("Trade tercatat! Stok & keuangan otomatis diperbarui.");
+  }
+
+  function handleUndoTrade(tradeId: string) {
+    const result = undoTradeInVault(tradeId, cards, sales, transactions, trades);
+    if ("error" in result) {
+      notify(result.error);
+      return;
+    }
+    setCards(result.nextCards);
+    setTransactions(result.nextTx);
+    setTrades(result.nextTrades);
+    notify("Trade dibatalkan & stok dikembalikan ke Collection!");
   }
 
   function handleConfirmSell(e: React.FormEvent) {
@@ -824,7 +927,7 @@ export default function KoiCardShopApp() {
       }
     }
 
-    nextTx = cleanOrphanedTransactions(nextCards, nextSales, nextTx);
+    nextTx = cleanOrphanedTransactions(nextCards, nextSales, nextTx, trades);
     recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, targetSale?.batchId || undefined);
     notify("Data Sold & catatan modal terkait dihapus.");
   }
@@ -1598,12 +1701,22 @@ export default function KoiCardShopApp() {
                   + Collection
                 </button>
               ) : (
-                <button
-                  onClick={() => openAddModal(detailCard.id)}
-                  className="bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-xs font-bold px-3 py-1.5 rounded-full flex items-center gap-1 transition"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Edit
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {activeCards.some((ac) => ac.id === detailCard.id) && (
+                    <button
+                      onClick={() => openTradeModal(detailCard.id)}
+                      className="bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-bold px-3 py-1.5 rounded-full flex items-center gap-1 transition"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" /> Trade
+                    </button>
+                  )}
+                  <button
+                    onClick={() => openAddModal(detailCard.id)}
+                    className="bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 text-xs font-bold px-3 py-1.5 rounded-full flex items-center gap-1 transition"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2248,63 +2361,140 @@ export default function KoiCardShopApp() {
         {page === "collection" && (
           <div>
             <div className="bg-white px-4 md:px-6 pt-4 pb-3.5 border-b border-slate-200 sticky top-0 md:top-16 z-10 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <h1 className="text-lg md:text-xl font-extrabold">My Collection</h1>
-                  <p className="text-xs text-slate-500">{filteredCol.reduce((s, c) => s + c.quantity, 0)} unit aktif</p>
+                  <p className="text-xs text-slate-500">
+                    {filteredCol.reduce((s, c) => s + c.quantity, 0)} unit aktif
+                    {trades.length > 0 ? ` · ${trades.length} riwayat trade` : ""}
+                  </p>
                 </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => openTradeModal(null)}
+                    className="flex items-center gap-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs transition"
+                  >
+                    <ArrowLeftRight className="w-4 h-4" /> Trade
+                  </button>
+                  <button
+                    onClick={() => setShowBatchModal(true)}
+                    className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition"
+                  >
+                    <Package className="w-4 h-4" /> Batch / Ongkir
+                  </button>
+                </div>
+              </div>
+
+              {/* Sub-tab Collection: Stok Aktif vs Riwayat Trade */}
+              <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl max-w-sm">
                 <button
-                  onClick={() => setShowBatchModal(true)}
-                  className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl"
+                  type="button"
+                  onClick={() => setColSubTab("STOCK")}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                    colSubTab === "STOCK"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
                 >
-                  <Package className="w-4 h-4" /> Batch / Ongkir
+                  <span>Stok Aktif</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      colSubTab === "STOCK"
+                        ? "bg-blue-100 text-blue-700"
+                        : "bg-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {activeCards.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setColSubTab("TRADES")}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                    colSubTab === "TRADES"
+                      ? "bg-white text-violet-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>Riwayat Trade</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      colSubTab === "TRADES"
+                        ? "bg-violet-100 text-violet-700"
+                        : "bg-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {trades.length}
+                  </span>
                 </button>
               </div>
 
-              <div className="flex flex-col md:flex-row gap-2.5">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 md:top-2.5" />
-                  <input
-                    value={colSearch}
-                    onChange={(e) => setColSearch(e.target.value)}
-                    placeholder="Cari di collection..."
-                    className="w-full bg-slate-100 text-base md:text-xs rounded-xl pl-9 pr-8 py-2 outline-none"
-                  />
-                  {colSearch && (
-                    <button onClick={() => setColSearch("")} className="absolute right-2 top-2 md:top-1.5 w-5 h-5 rounded-full bg-slate-200 flex items-center justify-center">
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
+              {colSubTab === "STOCK" && (
+                <>
+                  <div className="flex flex-col md:flex-row gap-2.5">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 md:top-2.5" />
+                      <input
+                        value={colSearch}
+                        onChange={(e) => setColSearch(e.target.value)}
+                        placeholder="Cari di collection..."
+                        className="w-full bg-slate-100 text-base md:text-xs rounded-xl pl-9 pr-8 py-2 outline-none"
+                      />
+                      {colSearch && (
+                        <button onClick={() => setColSearch("")} className="absolute right-2 top-2 md:top-1.5 w-5 h-5 rounded-full bg-slate-200 flex items-center justify-center">
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
 
-                <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
-                  {["Semua TCG", "Pokémon", "One Piece", "Yu-Gi-Oh!"].map((g) => (
-                    <button
-                      key={g}
-                      onClick={() => setColTcg(g)}
-                      className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold ${colTcg === g ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`}
-                    >
-                      {g}
-                    </button>
-                  ))}
-                </div>
-              </div>
+                    <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                      {["Semua TCG", "Pokémon", "One Piece", "Yu-Gi-Oh!"].map((g) => (
+                        <button
+                          key={g}
+                          onClick={() => setColTcg(g)}
+                          className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold ${colTcg === g ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl max-w-md">
-                {["ALL", "RAW", "SLAB", "BOX", "PACK"].map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setColCat(cat)}
-                    className={`py-1.5 rounded-lg text-xs font-bold ${colCat === cat ? "bg-white text-blue-600 shadow-sm" : "text-slate-600"}`}
-                  >
-                    {cat === "ALL" ? "Semua" : cat}
-                  </button>
-                ))}
-              </div>
+                  <div className="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl max-w-md">
+                    {["ALL", "RAW", "SLAB", "BOX", "PACK"].map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => setColCat(cat)}
+                        className={`py-1.5 rounded-lg text-xs font-bold ${colCat === cat ? "bg-white text-blue-600 shadow-sm" : "text-slate-600"}`}
+                      >
+                        {cat === "ALL" ? "Semua" : cat}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="p-4 md:p-6">
-              {filteredCol.length === 0 ? (
+              {colSubTab === "TRADES" ? (
+                <TradeHistoryView
+                  trades={trades}
+                  onStartNewTrade={() => openTradeModal(null)}
+                  onRequestUndoTrade={(tr) =>
+                    setDeleteConfirm({
+                      type: "trade",
+                      id: tr.id,
+                      name: `Trade ${tr.date}${tr.partner && tr.partner !== "-" ? ` · ${tr.partner}` : ""}`,
+                      detail: `${tr.givenItems.length} item keluar → ${tr.receivedItems.length} item masuk${
+                        tr.cashAmount > 0
+                          ? ` (${tr.cashDirection === "CASH_IN" ? "+Cash " : "-Cash "}${formatIDR(tr.cashAmount)})`
+                          : ""
+                      }`,
+                    })
+                  }
+                />
+              ) : filteredCol.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs sm:text-sm text-slate-500">
                   Collection masih kosong. Tekan tombol <b>+</b> untuk menambah item.
                 </div>
@@ -2329,26 +2519,42 @@ export default function KoiCardShopApp() {
                           <h3 className="text-xs sm:text-sm font-bold truncate">{c.name}</h3>
                           <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-blue-600 text-white">x{c.quantity}</span>
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate">{c.condition} · {c.tcg}</p>
+                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                          <p className="text-[11px] text-slate-500 truncate">{c.condition} · {c.tcg}</p>
+                          {c.sourceTradeId && (
+                            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700">
+                              Hasil Trade
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-600 mt-1">
                           Modal: <b>{formatIDR(c.buyPrice)}</b><br />
                           Target: <b className="text-blue-600">{formatIDR(c.targetPrice)}</b>
                         </p>
                       </div>
                       <div className="flex flex-col gap-1.5 shrink-0">
-                        <button
-                          onClick={() => {
-                            setSellTarget(c);
-                            setSQty("1");
-                            setSPrice(formatDots(c.targetPrice));
-                            setSDate(TODAY);
-                          }}
-                          className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold px-3 py-1.5 rounded-lg"
-                        >
-                          Sold
-                        </button>
                         <div className="flex gap-1">
-                          <button onClick={() => openAddModal(c.id)} className="flex-1 bg-blue-50 text-blue-600 p-1.5 rounded-lg">
+                          <button
+                            onClick={() => {
+                              setSellTarget(c);
+                              setSQty("1");
+                              setSPrice(formatDots(c.targetPrice));
+                              setSDate(TODAY);
+                            }}
+                            className="flex-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold px-2.5 py-1.5 rounded-lg transition"
+                          >
+                            Sold
+                          </button>
+                          <button
+                            onClick={() => openTradeModal(c.id)}
+                            title="Trade kartu ini"
+                            className="flex-1 bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-bold px-2.5 py-1.5 rounded-lg transition"
+                          >
+                            Trade
+                          </button>
+                        </div>
+                        <div className="flex gap-1">
+                          <button onClick={() => openAddModal(c.id)} className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-600 p-1.5 rounded-lg transition">
                             <Pencil className="w-3.5 h-3.5 mx-auto" />
                           </button>
                           <button
@@ -2988,7 +3194,20 @@ export default function KoiCardShopApp() {
         </div>
       )}
 
-      {/* MODAL KONFIRMASI HAPUS */}
+      {/* MODAL TRADE */}
+      <TradeModal
+        open={showTradeModal}
+        onClose={() => {
+          setShowTradeModal(false);
+          setTradeInitialCardId(null);
+        }}
+        activeCards={activeCards}
+        initialCardId={tradeInitialCardId}
+        today={TODAY}
+        onSubmitTrade={handleConfirmTrade}
+      />
+
+      {/* MODAL KONFIRMASI HAPUS / BATALKAN TRADE */}
       {deleteConfirm && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
@@ -3003,13 +3222,19 @@ export default function KoiCardShopApp() {
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-extrabold text-slate-900">Yakin ingin menghapus barang ini?</h3>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {deleteConfirm.type === "trade"
+                    ? "Yakin ingin membatalkan trade ini?"
+                    : "Yakin ingin menghapus barang ini?"}
+                </h3>
                 <p className="text-xs font-bold text-slate-800 mt-1 truncate">{deleteConfirm.name}</p>
                 {deleteConfirm.detail && (
                   <p className="text-[11px] text-slate-500 mt-0.5">{deleteConfirm.detail}</p>
                 )}
                 <p className="text-[11px] text-rose-600 mt-2">
-                  Tindakan ini permanen dan catatan modal/transaksi terkait juga akan dihapus.
+                  {deleteConfirm.type === "trade"
+                    ? "Stok kartu keluar akan dikembalikan ke Collection, kartu masuk hasil trade akan dihapus, dan catatan cash trade terkait akan dihapus."
+                    : "Tindakan ini permanen dan catatan modal/transaksi terkait juga akan dihapus."}
                 </p>
               </div>
             </div>
@@ -3026,12 +3251,13 @@ export default function KoiCardShopApp() {
                 onClick={() => {
                   if (deleteConfirm.type === "card") handleDeleteCard(deleteConfirm.id);
                   else if (deleteConfirm.type === "sale") handleDeleteSale(deleteConfirm.id);
+                  else if (deleteConfirm.type === "trade") handleUndoTrade(deleteConfirm.id);
                   else handleDeleteTransaction(deleteConfirm.id);
                   setDeleteConfirm(null);
                 }}
                 className="w-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold py-2.5 rounded-xl transition"
               >
-                Ya, Hapus
+                {deleteConfirm.type === "trade" ? "Ya, Batalkan" : "Ya, Hapus"}
               </button>
             </div>
           </div>

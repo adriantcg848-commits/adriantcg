@@ -25,11 +25,23 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const { data, error } = await supabase
+    let tradesColumnReady = true;
+    let { data, error }: any = await supabase
       .from("user_vault")
-      .select("vault_id, cards, sales, transactions, batches, updated_at")
+      .select("vault_id, cards, sales, transactions, batches, trades, updated_at")
       .eq("vault_id", vaultId)
       .maybeSingle();
+
+    if (error && /trades/i.test(String(error.message || ""))) {
+      tradesColumnReady = false;
+      const fallback = await supabase
+        .from("user_vault")
+        .select("vault_id, cards, sales, transactions, batches, updated_at")
+        .eq("vault_id", vaultId)
+        .maybeSingle();
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (error) {
       return NextResponse.json(
@@ -43,10 +55,12 @@ export async function GET(req: NextRequest) {
         ok: true,
         configured: true,
         exists: false,
+        tradesColumnReady,
         cards: [],
         sales: [],
         transactions: [],
         batches: [],
+        trades: [],
         updated_at: null,
       });
     }
@@ -55,10 +69,12 @@ export async function GET(req: NextRequest) {
       ok: true,
       configured: true,
       exists: true,
+      tradesColumnReady,
       cards: Array.isArray(data.cards) ? data.cards : [],
       sales: Array.isArray(data.sales) ? data.sales : [],
       transactions: Array.isArray(data.transactions) ? data.transactions : [],
       batches: Array.isArray(data.batches) ? data.batches : [],
+      trades: Array.isArray(data.trades) ? data.trades : [],
       updated_at: data.updated_at || null,
     });
   } catch (err) {
@@ -89,19 +105,38 @@ export async function POST(req: NextRequest) {
     const sales = Array.isArray(body?.sales) ? body.sales : [];
     const transactions = Array.isArray(body?.transactions) ? body.transactions : [];
     const batches = Array.isArray(body?.batches) ? body.batches : [];
+    const trades = Array.isArray(body?.trades) ? body.trades : [];
     const updatedAt = new Date().toISOString();
 
-    const { error } = await supabase.from("user_vault").upsert(
+    let tradesColumnReady = true;
+    let { error } = await supabase.from("user_vault").upsert(
       {
         vault_id: vaultId,
         cards,
         sales,
         transactions,
         batches,
+        trades,
         updated_at: updatedAt,
       },
       { onConflict: "vault_id" }
     );
+
+    if (error && /trades/i.test(String(error.message || ""))) {
+      tradesColumnReady = false;
+      const fallback = await supabase.from("user_vault").upsert(
+        {
+          vault_id: vaultId,
+          cards,
+          sales,
+          transactions,
+          batches,
+          updated_at: updatedAt,
+        },
+        { onConflict: "vault_id" }
+      );
+      error = fallback.error;
+    }
 
     if (error) {
       return NextResponse.json(
@@ -113,6 +148,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       configured: true,
+      tradesColumnReady,
       updated_at: updatedAt,
     });
   } catch (err) {
