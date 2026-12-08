@@ -141,13 +141,55 @@ export function computeAutoUnitCosts(
   });
 }
 
+function formatSimpleIDR(n: number) {
+  return "Rp " + Math.round(Number(n || 0)).toLocaleString("id-ID");
+}
+
+export function buildTradeSaleEntries(tradeRecord: TradeRecord) {
+  const receivedLabel = (tradeRecord.receivedItems || [])
+    .map((r) => `${r.name}${r.condition && r.condition !== "RAW" ? ` (${r.condition})` : ""} x${r.quantity}`)
+    .join(", ");
+
+  const cashTag =
+    tradeRecord.cashDirection === "CASH_IN" && tradeRecord.cashAmount > 0
+      ? ` + Cash Masuk ${formatSimpleIDR(tradeRecord.cashAmount)}`
+      : tradeRecord.cashDirection === "CASH_OUT" && tradeRecord.cashAmount > 0
+      ? ` - Cash Keluar ${formatSimpleIDR(tradeRecord.cashAmount)}`
+      : "";
+
+  const tradeSummary = receivedLabel ? `Tukar → ${receivedLabel}${cashTag}` : `Trade${cashTag}`;
+
+  return (tradeRecord.givenItems || []).map((g, idx) => ({
+    id: `s_${tradeRecord.id}_${idx}`,
+    cardId: g.cardId,
+    batchId: g.batchId || "",
+    productKey: g.productKey || "",
+    cardName: g.cardName,
+    set: g.set || "-",
+    cardType: g.cardType || "RAW",
+    condition: g.condition || "RAW",
+    imageUrl: g.imageUrl || "",
+    quantity: g.quantity,
+    date: tradeRecord.date,
+    buyPrice: Number(g.buyPrice || 0),
+    soldPrice: Number(g.tradeValue || 0),
+    isTrade: true,
+    tradeId: tradeRecord.id,
+    tradePartner: tradeRecord.partner && tradeRecord.partner !== "-" ? tradeRecord.partner : "",
+    tradeNote: tradeRecord.note || "",
+    tradeSummary,
+  }));
+}
+
 export function applyTradeToVault(
   cards: any[],
+  sales: any[],
   transactions: any[],
   trades: TradeRecord[],
   payload: TradeSubmitPayload
 ): {
   nextCards: any[];
+  nextSales: any[];
   nextTx: any[];
   nextTrades: TradeRecord[];
   tradeRecord: TradeRecord;
@@ -246,7 +288,11 @@ export function applyTradeToVault(
     createdAt: new Date().toISOString(),
   };
 
-  // 4. Record cash difference in Keuangan if any
+  // 4. Record outgoing traded cards in List Sold (with Trade tag & notes; no duplicate cash income)
+  const tradeSaleEntries = buildTradeSaleEntries(tradeRecord);
+  const nextSales = [...tradeSaleEntries, ...sales];
+
+  // 5. Record cash difference in Keuangan if any
   let nextTx = [...transactions];
   if (tradeRecord.cashDirection !== "NONE" && tradeRecord.cashAmount > 0) {
     const outLabel =
@@ -279,6 +325,7 @@ export function applyTradeToVault(
 
   return {
     nextCards,
+    nextSales,
     nextTx,
     nextTrades: [tradeRecord, ...trades],
     tradeRecord,
@@ -293,7 +340,7 @@ export function undoTradeInVault(
   trades: TradeRecord[]
 ):
   | { ok: false; error: string }
-  | { ok: true; nextCards: any[]; nextTx: any[]; nextTrades: TradeRecord[] } {
+  | { ok: true; nextCards: any[]; nextSales: any[]; nextTx: any[]; nextTrades: TradeRecord[] } {
   const target = trades.find((t) => t.id === tradeId);
   if (!target) {
     return { ok: false, error: "Data trade tidak ditemukan." };
@@ -302,7 +349,9 @@ export function undoTradeInVault(
   const createdIds = new Set(target.receivedItems.map((r) => r.createdCardId));
 
   // Guard: do not allow undo if any received card was already sold or traded again
-  const soldConflict = sales.find((s) => s.cardId && createdIds.has(s.cardId));
+  const soldConflict = sales.find(
+    (s) => s.tradeId !== tradeId && s.cardId && createdIds.has(s.cardId)
+  );
   if (soldConflict) {
     return {
       ok: false,
@@ -375,6 +424,9 @@ export function undoTradeInVault(
     }
   }
 
+  // Remove trade-linked entries from List Sold
+  const nextSales = sales.filter((s) => s.tradeId !== tradeId);
+
   const nextTx = transactions.filter(
     (t) =>
       !(t.referenceId === tradeId && t.referenceType === "TRADE_CASH") &&
@@ -383,7 +435,7 @@ export function undoTradeInVault(
 
   const nextTrades = trades.filter((t) => t.id !== tradeId);
 
-  return { ok: true, nextCards, nextTx, nextTrades };
+  return { ok: true, nextCards, nextSales, nextTx, nextTrades };
 }
 
 export function updateTradeInVault(
@@ -398,6 +450,7 @@ export function updateTradeInVault(
   | {
       ok: true;
       nextCards: any[];
+      nextSales: any[];
       nextTx: any[];
       nextTrades: TradeRecord[];
       tradeRecord: TradeRecord;
@@ -419,6 +472,7 @@ export function updateTradeInVault(
   // Re-apply the edited trade while preserving the original tradeId & createdAt and position in list
   const applied = applyTradeToVault(
     reverted.nextCards,
+    reverted.nextSales,
     reverted.nextTx,
     reverted.nextTrades,
     payload
@@ -431,9 +485,19 @@ export function updateTradeInVault(
     createdAt: existing.createdAt,
   };
 
-  // Remap sourceTradeId on newly created cards and referenceId on trade cash tx to keep original tradeId
+  // Remap sourceTradeId on newly created cards, tradeId on trade sales, and referenceId on trade cash tx
   const nextCards = applied.nextCards.map((c) =>
     c.sourceTradeId === newTradeId ? { ...c, sourceTradeId: existing.id } : c
+  );
+
+  const nextSales = applied.nextSales.map((s) =>
+    s.tradeId === newTradeId
+      ? {
+          ...s,
+          id: String(s.id || "").replace(newTradeId, existing.id),
+          tradeId: existing.id,
+        }
+      : s
   );
 
   const nextTx = applied.nextTx.map((t) =>
@@ -447,6 +511,7 @@ export function updateTradeInVault(
   return {
     ok: true,
     nextCards,
+    nextSales,
     nextTx,
     nextTrades,
     tradeRecord: updatedRecord,

@@ -16,6 +16,7 @@ import {
   TradeRecord,
   TradeSubmitPayload,
   applyTradeToVault,
+  buildTradeSaleEntries,
   undoTradeInVault,
   updateTradeInVault,
 } from "@/lib/trade";
@@ -233,6 +234,7 @@ export default function KoiCardShopApp() {
 
   // Collection filters & Trade modal state
   const [colSubTab, setColSubTab] = useState<"STOCK" | "TRADES">("STOCK");
+  const [soldFilter, setSoldFilter] = useState<"ALL" | "SOLD" | "TRADE">("ALL");
   const [colSearch, setColSearch] = useState("");
   const [colTcg, setColTcg] = useState("Semua TCG");
   const [colCat, setColCat] = useState("ALL");
@@ -886,29 +888,32 @@ export default function KoiCardShopApp() {
         return;
       }
       setCards(updated.nextCards);
+      setSales(updated.nextSales);
       setTransactions(updated.nextTx);
       setTrades(updated.nextTrades);
       setShowTradeModal(false);
       setEditingTrade(null);
       setTradeInitialCardId(null);
-      notify("Data trade, stok & keuangan diperbarui!");
+      notify("Data trade, List Sold, stok & keuangan diperbarui!");
       return;
     }
 
-    const { nextCards, nextTx, nextTrades } = applyTradeToVault(
+    const { nextCards, nextSales, nextTx, nextTrades } = applyTradeToVault(
       cards,
+      sales,
       transactions,
       trades,
       payload
     );
     setCards(nextCards);
+    setSales(nextSales);
     setTransactions(nextTx);
     setTrades(nextTrades);
     setShowTradeModal(false);
     setTradeInitialCardId(null);
     setTab("collection");
     setPage("collection");
-    notify("Trade tercatat! Stok & keuangan otomatis diperbarui.");
+    notify("Trade tercatat di Collection, List Sold & Keuangan!");
   }
 
   function handleUndoTrade(tradeId: string) {
@@ -918,9 +923,10 @@ export default function KoiCardShopApp() {
       return;
     }
     setCards(result.nextCards);
+    setSales(result.nextSales);
     setTransactions(result.nextTx);
     setTrades(result.nextTrades);
-    notify("Trade dibatalkan & stok dikembalikan ke Collection!");
+    notify("Trade dibatalkan, stok dikembalikan & dihapus dari List Sold!");
   }
 
   function openEditSaleModal(sale: any) {
@@ -2945,88 +2951,215 @@ export default function KoiCardShopApp() {
         )}
 
         {/* LIST SOLD */}
-        {page === "sold" && (
-          <div>
-            <div className="bg-white px-4 md:px-6 pt-4 pb-4 border-b border-slate-200 sticky top-0 md:top-16 z-10 flex items-center justify-between">
-              <div>
-                <h1 className="text-lg md:text-xl font-extrabold">List Sold</h1>
-                <p className="text-xs text-slate-500">{sales.length} transaksi terjual</p>
+        {page === "sold" && (() => {
+          // Include any legacy trade recorded before trade->sold sync so every outgoing traded card shows up
+          const recordedTradeIdsInSales = new Set(
+            sales.map((s) => s.tradeId).filter(Boolean)
+          );
+          const legacyTradeSales = trades
+            .filter((tr) => !recordedTradeIdsInSales.has(tr.id))
+            .flatMap((tr) => buildTradeSaleEntries(tr));
+          const allSoldItems = [...sales, ...legacyTradeSales].sort((a, b) =>
+            String(b.date || "").localeCompare(String(a.date || ""))
+          );
+          const normalSoldCount = allSoldItems.filter((s) => !s.isTrade).length;
+          const tradeSoldCount = allSoldItems.filter((s) => Boolean(s.isTrade)).length;
+          const visibleSoldItems = allSoldItems.filter((s) => {
+            if (soldFilter === "SOLD") return !s.isTrade;
+            if (soldFilter === "TRADE") return Boolean(s.isTrade);
+            return true;
+          });
+
+          return (
+            <div>
+              <div className="bg-white px-4 md:px-6 pt-4 pb-3.5 border-b border-slate-200 sticky top-0 md:top-16 z-10 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h1 className="text-lg md:text-xl font-extrabold">List Sold</h1>
+                    <p className="text-xs text-slate-500">
+                      {allSoldItems.length} item keluar
+                      {tradeSoldCount > 0 ? ` (${normalSoldCount} terjual · ${tradeSoldCount} trade)` : ""}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() =>
+                      exportExcel(
+                        "sold",
+                        visibleSoldItems.map((s) => ({
+                          Tanggal: s.date,
+                          Tipe: s.isTrade ? "Trade" : "Sold",
+                          Nama: s.cardName,
+                          Kondisi: s.condition,
+                          Qty: s.quantity,
+                          Modal: s.buyPrice,
+                          "Harga / Nilai Trade": s.soldPrice,
+                          "Profit / Margin": (s.soldPrice - s.buyPrice) * s.quantity,
+                          "Partner Trade": s.isTrade ? s.tradePartner || "-" : "-",
+                          "Catatan Trade": s.isTrade
+                            ? [s.tradeSummary, s.tradeNote].filter(Boolean).join(" | ")
+                            : "-",
+                        }))
+                      )
+                    }
+                    className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition"
+                  >
+                    <Download className="w-4 h-4" /> Export Excel
+                  </button>
+                </div>
+
+                {/* Filter Semua / Terjual / Trade */}
+                <div className="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl max-w-sm">
+                  {(
+                    [
+                      { id: "ALL", label: "Semua", count: allSoldItems.length },
+                      { id: "SOLD", label: "Terjual", count: normalSoldCount },
+                      { id: "TRADE", label: "Trade", count: tradeSoldCount },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setSoldFilter(f.id)}
+                      className={`py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${
+                        soldFilter === f.id
+                          ? f.id === "TRADE"
+                            ? "bg-white text-violet-700 shadow-sm"
+                            : "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                      <span
+                        className={`text-[10px] px-1.5 rounded-full ${
+                          soldFilter === f.id
+                            ? f.id === "TRADE"
+                              ? "bg-violet-100 text-violet-700"
+                              : "bg-blue-100 text-blue-700"
+                            : "bg-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {f.count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <button
-                onClick={() =>
-                  exportExcel(
-                    "sold",
-                    sales.map((s) => ({
-                      Tanggal: s.date,
-                      Nama: s.cardName,
-                      Kondisi: s.condition,
-                      Qty: s.quantity,
-                      Modal: s.buyPrice,
-                      Sold: s.soldPrice,
-                      Profit: (s.soldPrice - s.buyPrice) * s.quantity,
-                    }))
-                  )
-                }
-                className="flex items-center gap-1.5 bg-emerald-600 text-white text-xs font-semibold px-3.5 py-2 rounded-xl"
-              >
-                <Download className="w-4 h-4" /> Export Excel
-              </button>
+              <div className="p-4 md:p-6">
+                {visibleSoldItems.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs sm:text-sm text-slate-500">
+                    {soldFilter === "TRADE"
+                      ? "Belum ada kartu yang keluar lewat Trade."
+                      : "Belum ada item terjual."}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {visibleSoldItems.map((s) => {
+                      const p = (s.soldPrice - s.buyPrice) * s.quantity;
+                      const linkedTrade = s.isTrade && s.tradeId
+                        ? trades.find((tr) => tr.id === s.tradeId)
+                        : null;
+                      return (
+                        <div
+                          key={s.id}
+                          className={`bg-white rounded-2xl border p-3.5 space-y-2.5 ${
+                            s.isTrade ? "border-violet-200" : "border-slate-200"
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="w-14 h-20 rounded-xl bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center text-[10px] font-bold text-slate-400">
+                              {s.imageUrl ? <img src={s.imageUrl} alt={s.cardName} className="w-full h-full object-cover" /> : s.cardType}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {s.isTrade && (
+                                  <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 shrink-0">
+                                    <ArrowLeftRight className="w-2.5 h-2.5" /> TRADE
+                                  </span>
+                                )}
+                                <h3 className="text-xs sm:text-sm font-bold truncate">
+                                  {s.cardName} x{s.quantity}
+                                </h3>
+                              </div>
+                              <p className="text-[11px] text-slate-500">{s.date} · {s.condition}</p>
+                              <p className="text-[11px] mt-1">
+                                {s.isTrade ? "Nilai Trade: " : "Sold: "}
+                                <b>{formatIDR(s.soldPrice)}</b>
+                                <br />
+                                {s.isTrade ? "Selisih vs Modal: " : "Profit: "}
+                                <b className={p >= 0 ? "text-emerald-600" : "text-rose-600"}>
+                                  {formatIDR(p)}
+                                </b>
+                              </p>
+                            </div>
+                            <div className="flex flex-col gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (linkedTrade) openEditTradeModal(linkedTrade);
+                                  else openEditSaleModal(s);
+                                }}
+                                title={linkedTrade ? "Edit data trade" : "Edit data terjual"}
+                                className="bg-blue-50 hover:bg-blue-100 text-blue-600 p-2 rounded-lg transition"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (linkedTrade) {
+                                    setDeleteConfirm({
+                                      type: "trade",
+                                      id: linkedTrade.id,
+                                      name: `Trade ${linkedTrade.date}${
+                                        linkedTrade.partner && linkedTrade.partner !== "-"
+                                          ? ` · ${linkedTrade.partner}`
+                                          : ""
+                                      }`,
+                                      detail: `${linkedTrade.givenItems.length} item keluar → ${linkedTrade.receivedItems.length} item masuk`,
+                                    });
+                                  } else {
+                                    setDeleteConfirm({
+                                      type: "sale",
+                                      id: s.id,
+                                      name: `${s.cardName} (x${s.quantity})`,
+                                      detail: `${s.condition} · Sold ${formatIDR(s.soldPrice * s.quantity)}`,
+                                    });
+                                  }
+                                }}
+                                title={linkedTrade ? "Batalkan / hapus trade" : "Hapus data terjual"}
+                                className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-2 rounded-lg transition"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {s.isTrade && (
+                            <div className="bg-violet-50/70 border border-violet-100 rounded-xl px-2.5 py-2 text-[11px] text-violet-950 space-y-0.5">
+                              {s.tradePartner && (
+                                <p className="font-bold text-violet-800 truncate">
+                                  Partner: {s.tradePartner}
+                                </p>
+                              )}
+                              {s.tradeSummary && (
+                                <p className="text-slate-700 leading-snug">{s.tradeSummary}</p>
+                              )}
+                              {s.tradeNote && (
+                                <p className="text-[10px] text-slate-500 italic">
+                                  Catatan: {s.tradeNote}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="p-4 md:p-6">
-              {sales.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs sm:text-sm text-slate-500">
-                  Belum ada item terjual.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {sales.map((s) => {
-                    const p = (s.soldPrice - s.buyPrice) * s.quantity;
-                    return (
-                      <div key={s.id} className="bg-white rounded-2xl border border-slate-200 p-3.5 flex items-center gap-3">
-                        <div className="w-14 h-20 rounded-xl bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center text-[10px] font-bold text-slate-400">
-                          {s.imageUrl ? <img src={s.imageUrl} alt={s.cardName} className="w-full h-full object-cover" /> : s.cardType}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h3 className="text-xs sm:text-sm font-bold truncate">{s.cardName} x{s.quantity}</h3>
-                          <p className="text-[11px] text-slate-500">{s.date} · {s.condition}</p>
-                          <p className="text-[11px] mt-1">
-                            Sold: <b>{formatIDR(s.soldPrice)}</b><br />
-                            Profit: <b className={p >= 0 ? "text-emerald-600" : "text-rose-600"}>{formatIDR(p)}</b>
-                          </p>
-                        </div>
-                        <div className="flex flex-col gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openEditSaleModal(s)}
-                            title="Edit data terjual"
-                            className="bg-blue-50 hover:bg-blue-100 text-blue-600 p-2 rounded-lg transition"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteConfirm({
-                                type: "sale",
-                                id: s.id,
-                                name: `${s.cardName} (x${s.quantity})`,
-                                detail: `${s.condition} · Sold ${formatIDR(s.soldPrice * s.quantity)}`,
-                              })
-                            }
-                            title="Hapus data terjual"
-                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-2 rounded-lg transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* KEUANGAN */}
         {page === "finance" && (
