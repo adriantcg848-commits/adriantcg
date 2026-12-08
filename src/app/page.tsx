@@ -20,6 +20,12 @@ import {
   undoTradeInVault,
   updateTradeInVault,
 } from "@/lib/trade";
+import {
+  BatchShippingLeg,
+  getBatchShippingLegs,
+  recalcBatchesAndAverages,
+  sumBatchShipping,
+} from "@/lib/batch";
 import TradeModal from "@/components/TradeModal";
 import TradeHistoryView from "@/components/TradeHistoryView";
 
@@ -270,8 +276,9 @@ export default function KoiCardShopApp() {
 
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [bName, setBName] = useState("");
-  const [bShip, setBShip] = useState("");
-  const [bDate, setBDate] = useState(TODAY);
+  const [bLegs, setBLegs] = useState<BatchShippingLeg[]>([
+    { id: "leg_1", label: "", amount: 0, date: TODAY },
+  ]);
   const [bCardIds, setBCardIds] = useState<string[]>([]);
   const [editBatchId, setEditBatchId] = useState("");
 
@@ -741,54 +748,31 @@ export default function KoiCardShopApp() {
     setShowAddModal(true);
   }
 
-  function recalcBatchAndAvg(nextCards: any[], nextSales: any[], nextTx: any[], nextBatches: any[], batchId?: string, productKey?: string) {
-    let updatedCards = [...nextCards];
-    let updatedSales = [...nextSales];
-    let updatedTx = [...nextTx];
-
-    if (batchId) {
-      const batch = nextBatches.find((b) => b.id === batchId);
-      if (batch) {
-        const bCards = updatedCards.filter((c) => c.batchId === batchId);
-        const totalUnits = bCards.reduce((s, c) => s + Math.max(1, Number(c.initialQuantity || 1)), 0);
-        const shipPerUnit = totalUnits > 0 ? Math.round(Number(batch.shippingCost || 0) / totalUnits) : 0;
-        updatedCards = updatedCards.map((c) =>
-          c.batchId === batchId ? { ...c, shippingPerUnit: shipPerUnit, buyPrice: Number(c.baseBuyPrice || 0) + shipPerUnit } : c
-        );
-        updatedSales = updatedSales.map((s) => {
-          const parent = updatedCards.find((c) => c.id === s.cardId);
-          return parent ? { ...s, buyPrice: parent.buyPrice } : s;
-        });
-        updatedTx = updatedTx.filter((t) => !(t.referenceId === batchId && t.referenceType === "BATCH_SHIPPING"));
-        if (Number(batch.shippingCost || 0) > 0) {
-          updatedTx.unshift({
-            id: "tx_b_" + batchId,
-            type: "EXPENSE",
-            category: "Ongkir Luar Negeri / Batch",
-            amount: Number(batch.shippingCost),
-            date: batch.date || TODAY,
-            desc: `Ongkir Batch: ${batch.name}`,
-            referenceId: batchId,
-            referenceType: "BATCH_SHIPPING",
-          });
-        }
-      }
-    }
-
-    if (productKey) {
-      const same = updatedCards.filter((c) => c.productKey === productKey);
-      if (same.length > 0) {
-        const totalCost = same.reduce((s, c) => s + (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) * Math.max(1, c.initialQuantity || 1), 0);
-        const totalUnits = same.reduce((s, c) => s + Math.max(1, c.initialQuantity || 1), 0);
-        const avg = Math.round(totalCost / Math.max(1, totalUnits));
-        updatedCards = updatedCards.map((c) => (c.productKey === productKey ? { ...c, buyPrice: avg } : c));
-        updatedSales = updatedSales.map((s) => (s.productKey === productKey ? { ...s, buyPrice: avg } : s));
-      }
-    }
-
-    setCards(updatedCards);
-    setSales(updatedSales);
-    setTransactions(updatedTx);
+  function recalcBatchAndAvg(
+    nextCards: any[],
+    nextSales: any[],
+    nextTx: any[],
+    nextBatches: any[],
+    batchIds?: string | string[],
+    avgGroups?: Array<{ productKey: string; batchId: string }>
+  ) {
+    const affectedBatchIds = Array.isArray(batchIds)
+      ? batchIds.filter(Boolean)
+      : batchIds
+      ? [batchIds]
+      : [];
+    const res = recalcBatchesAndAverages({
+      cards: nextCards,
+      sales: nextSales,
+      transactions: nextTx,
+      batches: nextBatches,
+      affectedBatchIds,
+      affectedAvgGroups: avgGroups || [],
+      today: TODAY,
+    });
+    setCards(res.nextCards);
+    setSales(res.nextSales);
+    setTransactions(res.nextTx);
   }
 
   function handleSaveCard(e: React.FormEvent) {
@@ -802,6 +786,7 @@ export default function KoiCardShopApp() {
     if (editCardId) {
       const prevCard = cards.find((c) => c.id === editCardId);
       const oldBatchId = prevCard?.batchId || "";
+      const oldProductKey = prevCard?.productKey || "";
       const soldUnits = sales
         .filter((s) => !s.isTrade && s.cardId === editCardId)
         .reduce((sum, s) => sum + Number(s.quantity || 1), 0);
@@ -816,7 +801,7 @@ export default function KoiCardShopApp() {
       const totalInitialQty = qty + soldUnits + tradedUnits;
       const purchaseCat = fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu";
 
-      let nextCards = cards.map((c) =>
+      const nextCards = cards.map((c) =>
         c.id === editCardId
           ? {
               ...c,
@@ -842,7 +827,7 @@ export default function KoiCardShopApp() {
           : c
       );
 
-      let nextSales = sales.map((s) =>
+      const nextSales = sales.map((s) =>
         s.cardId === editCardId
           ? {
               ...s,
@@ -899,28 +884,18 @@ export default function KoiCardShopApp() {
         }
       }
 
-      // If card left an old batch, recalculate that old batch's shipping split too
-      if (oldBatchId && oldBatchId !== fBatch) {
-        const oldBatch = batches.find((b) => b.id === oldBatchId);
-        if (oldBatch) {
-          const oldBCards = nextCards.filter((c) => c.batchId === oldBatchId);
-          const oldUnits = oldBCards.reduce((s, c) => s + Math.max(1, Number(c.initialQuantity || 1)), 0);
-          const oldShipPerUnit = oldUnits > 0 ? Math.round(Number(oldBatch.shippingCost || 0) / oldUnits) : 0;
-          nextCards = nextCards.map((c) =>
-            c.batchId === oldBatchId
-              ? { ...c, shippingPerUnit: oldShipPerUnit, buyPrice: Number(c.baseBuyPrice || 0) + oldShipPerUnit }
-              : c
-          );
-          nextSales = nextSales.map((s) => {
-            const parent = nextCards.find((c) => c.id === s.cardId);
-            return parent ? { ...s, buyPrice: parent.buyPrice } : s;
-          });
+      const affectedBatches = [fBatch, oldBatchId].filter(Boolean);
+      const affectedAvgGroups: Array<{ productKey: string; batchId: string }> = [];
+      if (fAvg || prevCard?.averageCost) {
+        affectedAvgGroups.push({ productKey, batchId: fBatch || "" });
+        if (oldProductKey && (oldProductKey !== productKey || oldBatchId !== fBatch)) {
+          affectedAvgGroups.push({ productKey: oldProductKey, batchId: oldBatchId || "" });
         }
       }
 
-      recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, fBatch || undefined, fAvg ? productKey : undefined);
+      recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, affectedBatches, affectedAvgGroups);
       setShowAddModal(false);
-      notify("Item & Mutasi Keuangan otomatis diperbarui!");
+      notify("Item, Average Modal & Mutasi Keuangan diperbarui!");
     } else {
       const id = "c_" + Date.now();
       const detectedLang = detectCardLanguage({ lang: fLang, name: fName, set: fSet, number: fNumber, imageUrl: fImg });
@@ -934,7 +909,8 @@ export default function KoiCardShopApp() {
       const nextTx = baseBuyPrice > 0
         ? [{ id: "tx_" + id, type: "EXPENSE", category: fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu", amount: baseBuyPrice * qty, date: TODAY, desc: `Beli ${fName.trim()} (${cond}) x${qty}`, referenceId: id, referenceType: "CARD_PURCHASE" }, ...transactions]
         : transactions;
-      recalcBatchAndAvg(nextCards, sales, nextTx, batches, fBatch || undefined, fAvg ? productKey : undefined);
+      const avgGroups = fAvg ? [{ productKey, batchId: fBatch || "" }] : [];
+      recalcBatchAndAvg(nextCards, sales, nextTx, batches, fBatch || undefined, avgGroups);
       setShowAddModal(false);
       setTab("collection");
       setPage("collection");
@@ -951,7 +927,11 @@ export default function KoiCardShopApp() {
         t.id !== "tx_" + cardId
     );
     const nextTx = cleanOrphanedTransactions(nextCards, sales, rawNextTx, trades);
-    recalcBatchAndAvg(nextCards, sales, nextTx, batches, target?.batchId || undefined);
+    const avgGroups =
+      target?.productKey
+        ? [{ productKey: target.productKey, batchId: target.batchId || "" }]
+        : [];
+    recalcBatchAndAvg(nextCards, sales, nextTx, batches, target?.batchId || undefined, avgGroups);
     notify("Item & catatan modalnya dihapus.");
   }
 
@@ -1162,7 +1142,10 @@ export default function KoiCardShopApp() {
     }
 
     nextTx = cleanOrphanedTransactions(nextCards, nextSales, nextTx, trades);
-    recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, targetSale?.batchId || undefined);
+    const avgGroups = targetSale?.productKey
+      ? [{ productKey: targetSale.productKey, batchId: targetSale.batchId || "" }]
+      : [];
+    recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, targetSale?.batchId || undefined, avgGroups);
     notify("Data Sold & catatan modal terkait dihapus.");
   }
 
@@ -1201,118 +1184,134 @@ export default function KoiCardShopApp() {
   function resetBatchForm() {
     setEditBatchId("");
     setBName("");
-    setBShip("");
-    setBDate(TODAY);
+    setBLegs([{ id: "leg_" + Date.now(), label: "", amount: 0, date: TODAY }]);
     setBCardIds([]);
+  }
+
+  function addBatchLeg(presetLabel = "") {
+    setBLegs((prev) => [
+      ...prev,
+      {
+        id: "leg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+        label: presetLabel,
+        amount: 0,
+        date: TODAY,
+      },
+    ]);
+  }
+
+  function startEditBatch(b: any, appendLegLabel?: string) {
+    const linkedCards = cards.filter((c) => c.batchId === b.id);
+    const existingLegs = getBatchShippingLegs(b, TODAY);
+    const nextLegs =
+      appendLegLabel !== undefined
+        ? [
+            ...existingLegs,
+            {
+              id: "leg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+              label: appendLegLabel,
+              amount: 0,
+              date: TODAY,
+            },
+          ]
+        : existingLegs;
+    setEditBatchId(b.id);
+    setBName(b.name);
+    setBLegs(nextLegs);
+    setBCardIds(linkedCards.map((c) => c.id));
   }
 
   function handleSaveBatch(e: React.FormEvent) {
     e.preventDefault();
-    const ship = parseDots(bShip);
-    const batchDate = bDate || TODAY;
+    const cleanedLegs: BatchShippingLeg[] = bLegs.map((leg, idx) => ({
+      id: leg.id || `leg_${idx + 1}`,
+      label: leg.label.trim() || (bLegs.length === 1 ? "Ongkir Utama" : `Ongkir Tahap ${idx + 1}`),
+      amount: Math.max(0, Number(leg.amount || 0)),
+      date: leg.date || TODAY,
+    }));
+    const totalShip = sumBatchShipping(cleanedLegs);
+    const batchDate = cleanedLegs[0]?.date || TODAY;
+
     let nextBatches = [...batches];
     let targetId = editBatchId;
     if (editBatchId) {
       nextBatches = nextBatches.map((b) =>
         b.id === editBatchId
-          ? { ...b, name: bName.trim(), shippingCost: ship, date: batchDate }
+          ? { ...b, name: bName.trim(), shippingCost: totalShip, date: batchDate, shippingLegs: cleanedLegs }
           : b
       );
     } else {
       targetId = "b_" + Date.now();
-      nextBatches.unshift({ id: targetId, name: bName.trim(), shippingCost: ship, date: batchDate });
+      nextBatches.unshift({
+        id: targetId,
+        name: bName.trim(),
+        shippingCost: totalShip,
+        date: batchDate,
+        shippingLegs: cleanedLegs,
+      });
     }
 
     const selectedSet = new Set(bCardIds);
-    const affectedOldBatchIds = new Set<string>();
-    const affectedAvgKeys = new Set<string>();
+    const affectedBatchIds = new Set<string>([targetId]);
+    const affectedAvgGroups: Array<{ productKey: string; batchId: string }> = [];
 
-    let nextCards = cards.map((c) => {
+    const nextCards = cards.map((c) => {
       const wasInTarget = c.batchId === targetId;
       const nowInTarget = selectedSet.has(c.id);
       if (nowInTarget && !wasInTarget) {
-        if (c.batchId) affectedOldBatchIds.add(c.batchId);
-        if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+        if (c.batchId) affectedBatchIds.add(c.batchId);
+        if (c.productKey) {
+          affectedAvgGroups.push({ productKey: c.productKey, batchId: targetId });
+          if (c.batchId) affectedAvgGroups.push({ productKey: c.productKey, batchId: c.batchId });
+          else affectedAvgGroups.push({ productKey: c.productKey, batchId: "" });
+        }
         return { ...c, batchId: targetId };
       }
       if (!nowInTarget && wasInTarget) {
-        if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+        if (c.productKey) {
+          affectedAvgGroups.push({ productKey: c.productKey, batchId: targetId });
+          affectedAvgGroups.push({ productKey: c.productKey, batchId: "" });
+        }
         return { ...c, batchId: "", shippingPerUnit: 0, buyPrice: Number(c.baseBuyPrice || 0) };
       }
-      if (nowInTarget && c.averageCost && c.productKey) {
-        affectedAvgKeys.add(c.productKey);
+      if (nowInTarget && c.productKey) {
+        affectedAvgGroups.push({ productKey: c.productKey, batchId: targetId });
       }
       return c;
     });
 
-    let nextSales = [...sales];
-    let nextTx = [...transactions];
-
-    // Recalculate shipping split for the target batch AND any old batch whose card moved here
-    const batchIdsToRecalc = [targetId, ...Array.from(affectedOldBatchIds)];
-    for (const bid of batchIdsToRecalc) {
-      const batch = nextBatches.find((b) => b.id === bid);
-      if (!batch) continue;
-      const bCards = nextCards.filter((c) => c.batchId === bid);
-      const totalUnits = bCards.reduce((s, c) => s + Math.max(1, Number(c.initialQuantity || 1)), 0);
-      const shipPerUnit = totalUnits > 0 ? Math.round(Number(batch.shippingCost || 0) / totalUnits) : 0;
-      nextCards = nextCards.map((c) =>
-        c.batchId === bid
-          ? { ...c, shippingPerUnit: shipPerUnit, buyPrice: Number(c.baseBuyPrice || 0) + shipPerUnit }
-          : c
-      );
-      nextSales = nextSales.map((s) => {
-        const parent = nextCards.find((c) => c.id === s.cardId);
-        return parent ? { ...s, batchId: parent.batchId, buyPrice: parent.buyPrice } : s;
-      });
-      nextTx = nextTx.filter((t) => !(t.referenceId === bid && t.referenceType === "BATCH_SHIPPING"));
-      if (Number(batch.shippingCost || 0) > 0) {
-        nextTx.unshift({
-          id: "tx_b_" + bid,
-          type: "EXPENSE",
-          category: "Ongkir Luar Negeri / Batch",
-          amount: Number(batch.shippingCost),
-          date: batch.date || TODAY,
-          desc: `Ongkir Batch: ${batch.name}`,
-          referenceId: bid,
-          referenceType: "BATCH_SHIPPING",
-        });
+    const nextSales = sales.map((s) => {
+      const parent = nextCards.find((c) => c.id === s.cardId);
+      if (parent && parent.batchId !== s.batchId) {
+        return { ...s, batchId: parent.batchId, buyPrice: parent.buyPrice };
       }
-    }
-
-    // Recompute average costing for affected product keys
-    for (const key of affectedAvgKeys) {
-      const same = nextCards.filter((c) => c.productKey === key);
-      if (same.length > 0) {
-        const totalCost = same.reduce(
-          (sum, c) =>
-            sum +
-            (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) *
-              Math.max(1, c.initialQuantity || 1),
-          0
-        );
-        const totalUnits = same.reduce((sum, c) => sum + Math.max(1, c.initialQuantity || 1), 0);
-        const avg = Math.round(totalCost / Math.max(1, totalUnits));
-        nextCards = nextCards.map((c) => (c.productKey === key ? { ...c, buyPrice: avg } : c));
-        nextSales = nextSales.map((s) => (s.productKey === key ? { ...s, buyPrice: avg } : s));
-      }
-    }
+      return s;
+    });
 
     setBatches(nextBatches);
-    setCards(nextCards);
-    setSales(nextSales);
-    setTransactions(nextTx);
+    recalcBatchAndAvg(
+      nextCards,
+      nextSales,
+      transactions,
+      nextBatches,
+      Array.from(affectedBatchIds),
+      affectedAvgGroups
+    );
     resetBatchForm();
-    notify(editBatchId ? "Batch & ongkir diperbarui!" : "Ongkir batch otomatis dibagi rata!");
+    notify(
+      editBatchId
+        ? "Batch, ongkir & modal (termasuk Sold) diperbarui!"
+        : "Ongkir batch otomatis dibagi rata!"
+    );
   }
 
   function handleDeleteBatch(batchId: string) {
     const nextBatches = batches.filter((b) => b.id !== batchId);
 
-    const affectedAvgKeys = new Set<string>();
-    let nextCards = cards.map((c) => {
+    const affectedAvgGroups: Array<{ productKey: string; batchId: string }> = [];
+    const nextCards = cards.map((c) => {
       if (c.batchId !== batchId) return c;
-      if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+      if (c.productKey) affectedAvgGroups.push({ productKey: c.productKey, batchId: "" });
       return {
         ...c,
         batchId: "",
@@ -1321,7 +1320,7 @@ export default function KoiCardShopApp() {
       };
     });
 
-    let nextSales = sales.map((s) => {
+    const nextSales = sales.map((s) => {
       const parent = nextCards.find((c) => c.id === s.cardId);
       if (s.batchId === batchId || (parent && cards.find((oc) => oc.id === s.cardId)?.batchId === batchId)) {
         return {
@@ -1333,28 +1332,11 @@ export default function KoiCardShopApp() {
       return s;
     });
 
-    // Recalculate average costing for any productKey affected by removing this batch's shipping
-    for (const key of affectedAvgKeys) {
-      const same = nextCards.filter((c) => c.productKey === key);
-      if (same.length > 0) {
-        const totalCost = same.reduce(
-          (sum, c) =>
-            sum +
-            (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) *
-              Math.max(1, c.initialQuantity || 1),
-          0
-        );
-        const totalUnits = same.reduce((sum, c) => sum + Math.max(1, c.initialQuantity || 1), 0);
-        const avg = Math.round(totalCost / Math.max(1, totalUnits));
-        nextCards = nextCards.map((c) => (c.productKey === key ? { ...c, buyPrice: avg } : c));
-        nextSales = nextSales.map((s) => (s.productKey === key ? { ...s, buyPrice: avg } : s));
-      }
-    }
-
     const nextTx = transactions.filter(
       (t) =>
         !(t.referenceId === batchId && t.referenceType === "BATCH_SHIPPING") &&
-        t.id !== "tx_b_" + batchId
+        t.id !== "tx_b_" + batchId &&
+        !String(t.id || "").startsWith("tx_b_" + batchId + "_")
     );
 
     if (editBatchId === batchId) {
@@ -1365,10 +1347,8 @@ export default function KoiCardShopApp() {
     }
 
     setBatches(nextBatches);
-    setCards(nextCards);
-    setSales(nextSales);
-    setTransactions(nextTx);
-    notify("Batch & catatan ongkirnya dihapus.");
+    recalcBatchAndAvg(nextCards, nextSales, nextTx, nextBatches, [], affectedAvgGroups);
+    notify("Batch & semua catatan ongkirnya dihapus.");
   }
 
   async function exportExcel(type: "sold" | "finance", rows: any[]) {
@@ -3976,7 +3956,7 @@ export default function KoiCardShopApp() {
 
               <label className="flex items-start gap-2 bg-blue-50 border border-blue-100 rounded-xl p-2.5 text-[11px] text-blue-900">
                 <input type="checkbox" checked={fAvg} onChange={(e) => setFAvg(e.target.checked)} className="mt-0.5" />
-                <span><b>Average Costing</b>: Rata-ratakan modal pembelian berulang dengan nama & kategori sama.</span>
+                <span><b>Average Costing</b>: Rata-ratakan modal pembelian dengan nama & kategori sama dalam batch yang sama (otomatis ikut memperbarui modal & profit item yang sudah Sold di batch ini).</span>
               </label>
 
               <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">Simpan</button>
@@ -4043,36 +4023,148 @@ export default function KoiCardShopApp() {
         );
       })()}
 
-      {/* MODAL BATCH PO */}
+      {/* MODAL BATCH PO (MULTI-TAHAP ONGKIR) */}
       {showBatchModal && (() => {
         const selectableBatchCards = cards.filter(
-          (c) => (c.status === "AVAILABLE" && Number(c.quantity || 0) > 0) || (editBatchId && c.batchId === editBatchId)
+          (c) =>
+            (c.status === "AVAILABLE" && Number(c.quantity || 0) > 0) ||
+            (editBatchId && c.batchId === editBatchId)
         );
+        const draftTotalShip = sumBatchShipping(bLegs);
+        const draftTotalUnits = selectableBatchCards
+          .filter((c) => bCardIds.includes(c.id))
+          .reduce((sum, c) => sum + Math.max(1, Number(c.initialQuantity || c.quantity || 1)), 0);
+        const draftPerUnit = draftTotalUnits > 0 ? Math.round(draftTotalShip / draftTotalUnits) : 0;
+
         return (
           <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
-            <div className="w-full max-w-md max-h-[88vh] bg-white rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto shadow-2xl">
+            <div className="w-full max-w-lg max-h-[90vh] bg-white rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto shadow-2xl">
               <div className="flex justify-between items-center mb-3">
-                <h2 className="text-base font-bold">Batch PO & Ongkir Luar Negeri</h2>
+                <div>
+                  <h2 className="text-base font-bold">Batch PO & Multi-Tahap Ongkir</h2>
+                  <p className="text-[11px] text-slate-500">
+                    Bisa 1x ongkir atau transit 2x+ (misal Jepang → SG → Indo). Modal & List Sold otomatis ter-update.
+                  </p>
+                </div>
                 <button onClick={() => { setShowBatchModal(false); resetBatchForm(); }}>
                   <X className="w-5 h-5 text-slate-400" />
                 </button>
               </div>
-              <form onSubmit={handleSaveBatch} className="bg-slate-50 border rounded-xl p-3 space-y-2 text-xs mb-3">
+              <form onSubmit={handleSaveBatch} className="bg-slate-50 border rounded-2xl p-3.5 space-y-2.5 text-xs mb-4">
                 {editBatchId && (
                   <div className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5">
-                    Mode Edit Batch — ubah nama, tanggal, ongkir, atau item dalam batch ini.
+                    Mode Edit Batch — tambah tahap ongkir susulan (misal SG → Indo) atau ubah item di batch ini.
                   </div>
                 )}
-                <input required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="Nama Batch (misal: PO Jepang Des)" className="w-full bg-white border rounded-lg px-3 py-2" />
-                <div className="grid grid-cols-2 gap-2">
-                  <input type="date" required value={bDate} onChange={(e) => setBDate(e.target.value)} className="w-full bg-white border rounded-lg px-2.5 py-2" />
-                  <input value={bShip} onChange={(e) => setBShip(formatDots(e.target.value))} placeholder="Total Ongkir (Rp)" className="w-full bg-white border rounded-lg px-3 py-2 font-semibold" />
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Nama Batch *</label>
+                  <input
+                    required
+                    value={bName}
+                    onChange={(e) => setBName(e.target.value)}
+                    placeholder="Misal: PO Jepang Des (10 Box)"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                {/* Multi-Leg Shipping List */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase text-slate-500">
+                      Tahap Ongkir ({bLegs.length})
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { label: "+ JP → SG", val: "Jepang → Singapura" },
+                        { label: "+ SG → Indo", val: "Singapura → Indonesia" },
+                        { label: "+ Bea Cukai", val: "Bea Cukai / Pajak" },
+                        { label: "+ Lainnya", val: "" },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => addBatchLeg(preset.val)}
+                          className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-blue-700 transition"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {bLegs.map((leg, idx) => (
+                      <div key={leg.id} className="bg-white border border-slate-200 rounded-xl p-2 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-extrabold text-slate-400 shrink-0">#{idx + 1}</span>
+                          <input
+                            value={leg.label}
+                            onChange={(e) =>
+                              setBLegs((prev) =>
+                                prev.map((l) => (l.id === leg.id ? { ...l, label: e.target.value } : l))
+                              )
+                            }
+                            placeholder={idx === 0 ? "Rute (misal: Jepang → Singapura / Utama)" : "Rute (misal: Singapura → Indonesia)"}
+                            className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold outline-none focus:bg-white focus:border-blue-500"
+                          />
+                          {bLegs.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setBLegs((prev) => prev.filter((l) => l.id !== leg.id))}
+                              title="Hapus tahap ongkir ini"
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="date"
+                            required
+                            value={leg.date}
+                            onChange={(e) =>
+                              setBLegs((prev) =>
+                                prev.map((l) => (l.id === leg.id ? { ...l, date: e.target.value } : l))
+                              )
+                            }
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          />
+                          <input
+                            value={formatDots(leg.amount)}
+                            onChange={(e) =>
+                              setBLegs((prev) =>
+                                prev.map((l) =>
+                                  l.id === leg.id ? { ...l, amount: parseDots(e.target.value) } : l
+                                )
+                              )
+                            }
+                            placeholder="Nominal Ongkir (Rp)"
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] font-bold"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Live shipping total & per-unit preview */}
+                  <div className="bg-slate-900 text-white rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
+                    <div>
+                      <span className="text-slate-300">Total Ongkir Batch: </span>
+                      <span className="font-extrabold text-emerald-300">{formatIDR(draftTotalShip)}</span>
+                    </div>
+                    {draftTotalUnits > 0 && (
+                      <span className="text-[10px] font-bold text-blue-200">
+                        ≈ {formatIDR(draftPerUnit)}/unit ({draftTotalUnits} unit)
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {selectableBatchCards.length > 0 && (
-                  <div className="bg-white border border-slate-200 rounded-lg p-2 space-y-1.5">
+                  <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
                     <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-                      <span>Item di Batch ini ({bCardIds.length} dipilih)</span>
+                      <span>Item di Batch ini ({bCardIds.length} dipilih · {draftTotalUnits} unit)</span>
                       {bCardIds.length > 0 && (
                         <button
                           type="button"
@@ -4083,9 +4175,10 @@ export default function KoiCardShopApp() {
                         </button>
                       )}
                     </div>
-                    <div className="max-h-32 overflow-y-auto divide-y divide-slate-100">
+                    <div className="max-h-36 overflow-y-auto divide-y divide-slate-100">
                       {selectableBatchCards.map((c) => {
                         const checked = bCardIds.includes(c.id);
+                        const isFullySold = c.status === "SOLD" || Number(c.quantity || 0) <= 0;
                         return (
                           <label key={c.id} className="flex items-center gap-2 py-1.5 cursor-pointer hover:bg-slate-50 px-1 rounded">
                             <input
@@ -4098,8 +4191,16 @@ export default function KoiCardShopApp() {
                               }
                             />
                             <span className="flex-1 min-w-0 truncate font-semibold text-[11px] text-slate-800">
-                              {c.name} <span className="text-slate-400 font-normal">({c.condition} · x{c.initialQuantity || c.quantity})</span>
+                              {c.name}{" "}
+                              <span className="text-slate-400 font-normal">
+                                ({c.condition} · x{c.initialQuantity || c.quantity} · {formatShortIDR(c.baseBuyPrice)})
+                              </span>
                             </span>
+                            {isFullySold && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 shrink-0">
+                                Sold
+                              </span>
+                            )}
                           </label>
                         );
                       })}
@@ -4112,16 +4213,17 @@ export default function KoiCardShopApp() {
                     <button
                       type="button"
                       onClick={resetBatchForm}
-                      className="px-3 py-2 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold transition"
+                      className="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold transition"
                     >
                       Batal
                     </button>
                   )}
-                  <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg transition">
-                    {editBatchId ? "Simpan Perubahan Batch" : "Simpan Batch"}
+                  <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">
+                    {editBatchId ? "Simpan & Hitung Ulang Batch" : "Simpan Batch"}
                   </button>
                 </div>
               </form>
+
               <div className="space-y-2">
                 {batches.length === 0 ? (
                   <div className="border border-dashed border-slate-200 rounded-xl p-6 text-center text-xs text-slate-400">
@@ -4131,47 +4233,72 @@ export default function KoiCardShopApp() {
                   batches.map((b) => {
                     const linkedCards = cards.filter((c) => c.batchId === b.id);
                     const linkedCount = linkedCards.length;
+                    const linkedUnits = linkedCards.reduce(
+                      (s, c) => s + Math.max(1, Number(c.initialQuantity || c.quantity || 1)),
+                      0
+                    );
+                    const legs = getBatchShippingLegs(b, TODAY);
+                    const totalLegShip = sumBatchShipping(legs);
+                    const perUnit = linkedUnits > 0 ? Math.round(totalLegShip / linkedUnits) : 0;
                     const isEditing = editBatchId === b.id;
+
                     return (
-                      <div key={b.id} className={`border rounded-xl p-3 flex items-center justify-between gap-2 text-xs ${isEditing ? "border-blue-400 bg-blue-50/40" : ""}`}>
-                        <div className="min-w-0 flex-1">
-                          <p className="font-bold truncate">{b.name}</p>
-                          <p className="text-[10px] text-slate-500">
-                            {b.date ? `${b.date} · ` : ""}Ongkir: {formatIDR(b.shippingCost)}
-                            {linkedCount > 0 ? ` · ${linkedCount} item` : ""}
-                          </p>
+                      <div key={b.id} className={`border rounded-xl p-3 space-y-2 text-xs ${isEditing ? "border-blue-400 bg-blue-50/40" : ""}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-bold truncate">{b.name}</p>
+                            <p className="text-[10px] text-slate-500">
+                              Total Ongkir: <b className="text-slate-800">{formatIDR(totalLegShip)}</b>
+                              {linkedUnits > 0 ? ` · ${linkedUnits} unit (${formatIDR(perUnit)}/unit)` : ""}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditBatch(b, "Singapura → Indonesia")}
+                              title="Tambah tahap ongkir susulan (misal SG → Indonesia)"
+                              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-2 py-1.5 rounded-lg font-bold text-[10px] transition"
+                            >
+                              + Ongkir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditBatch(b)}
+                              title="Edit batch & ongkir"
+                              className="bg-blue-50 hover:bg-blue-100 text-blue-700 px-2 py-1.5 rounded-lg font-bold text-[10px] flex items-center gap-1 transition"
+                            >
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteConfirm({
+                                  type: "batch",
+                                  id: b.id,
+                                  name: b.name,
+                                  detail: `Total Ongkir: ${formatIDR(totalLegShip)} (${legs.length} tahap)${linkedCount > 0 ? ` · ${linkedUnits} unit terkait` : ""}`,
+                                })
+                              }
+                              title="Hapus batch & ongkir"
+                              className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-1.5 rounded-lg transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditBatchId(b.id);
-                              setBName(b.name);
-                              setBShip(formatDots(b.shippingCost));
-                              setBDate(b.date || TODAY);
-                              setBCardIds(linkedCards.map((c) => c.id));
-                            }}
-                            title="Edit batch & ongkir"
-                            className="bg-blue-50 hover:bg-blue-100 text-blue-700 px-2.5 py-1.5 rounded-lg font-bold text-[11px] flex items-center gap-1 transition"
-                          >
-                            <Pencil className="w-3 h-3" /> Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteConfirm({
-                                type: "batch",
-                                id: b.id,
-                                name: b.name,
-                                detail: `Ongkir: ${formatIDR(b.shippingCost)}${linkedCount > 0 ? ` · ${linkedCount} item terkait` : ""}`,
-                              })
-                            }
-                            title="Hapus batch & ongkir"
-                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-1.5 rounded-lg transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+
+                        {legs.length > 0 && (
+                          <div className="bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5 space-y-1">
+                            {legs.map((lg, i) => (
+                              <div key={lg.id || i} className="flex items-center justify-between gap-2 text-[10px]">
+                                <span className="text-slate-600 truncate">
+                                  {i + 1}. <b>{lg.label}</b> <span className="text-slate-400">({lg.date})</span>
+                                </span>
+                                <span className="font-bold text-slate-800 shrink-0">{formatIDR(lg.amount)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })
