@@ -930,6 +930,15 @@ export default function TradeModal({
               </div>
 
               {/* Incoming Items List */}
+              {incoming.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setIncoming([createEmptyReceived()])}
+                  className="w-full py-6 border border-dashed border-emerald-300 rounded-xl bg-white/70 hover:bg-white text-xs text-slate-500 font-semibold transition"
+                >
+                  Belum ada item masuk. Cari dari katalog di atas atau klik di sini untuk input manual.
+                </button>
+              ) : (
               <div className="space-y-2.5">
                 {incoming.map((item, idx) => {
                   const computedCost = autoUnitCosts[idx] ?? 0;
@@ -962,19 +971,18 @@ export default function TradeModal({
                           >
                             <ImageIcon className="w-3 h-3" /> Foto
                           </button>
-                          {incoming.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setIncoming((prev) =>
-                                  prev.filter((x) => x.tempId !== item.tempId)
-                                )
-                              }
-                              className="text-slate-400 hover:text-rose-600 p-0.5"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setIncoming((prev) =>
+                                prev.filter((x) => x.tempId !== item.tempId)
+                              )
+                            }
+                            title="Hapus item masuk ini"
+                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-1 rounded-md transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -1195,6 +1203,7 @@ export default function TradeModal({
                   );
                 })}
               </div>
+              )}
 
               <div className="mt-auto pt-2 border-t border-emerald-200/70 flex items-center justify-between text-[11px]">
                 <span className="text-slate-600">Total Modal Masuk (Inventory Baru):</span>

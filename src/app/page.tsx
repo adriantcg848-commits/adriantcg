@@ -24,6 +24,10 @@ import {
 import {
   BatchShippingLeg,
   getBatchShippingLegs,
+  getCardNormalizedProductKey,
+  getCardTotalBaseCost,
+  getCardTotalUnits,
+  makeProductKey,
   recalcBatchesAndAverages,
   sumBatchShipping,
 } from "@/lib/batch";
@@ -766,6 +770,7 @@ export default function KoiCardShopApp() {
       sales: nextSales,
       transactions: nextTx,
       batches: nextBatches,
+      trades,
       affectedBatchIds,
       affectedAvgGroups: avgGroups || [],
       today: TODAY,
@@ -781,13 +786,14 @@ export default function KoiCardShopApp() {
     const qty = Math.max(1, Number(fQty || 1));
     const baseBuyPrice = parseDots(fBuy);
     const targetPrice = parseDots(fTarget);
-    const productKey = `${fCat}::${fName.trim().toLowerCase()}`;
+    const productKey = makeProductKey(fCat, fName, cond);
     const effectiveAvg = Boolean(fBatch);
+    const purchaseCat = fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu";
 
     if (editCardId) {
       const prevCard = cards.find((c) => c.id === editCardId);
       const oldBatchId = prevCard?.batchId || "";
-      const oldProductKey = prevCard?.productKey || "";
+      const oldProductKey = prevCard ? getCardNormalizedProductKey(prevCard) : "";
       const soldUnits = sales
         .filter((s) => !s.isTrade && s.cardId === editCardId)
         .reduce((sum, s) => sum + Number(s.quantity || 1), 0);
@@ -800,7 +806,7 @@ export default function KoiCardShopApp() {
         0
       );
       const totalInitialQty = qty + soldUnits + tradedUnits;
-      const purchaseCat = fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu";
+      const nextTotalBaseCost = baseBuyPrice * totalInitialQty;
 
       const nextCards = cards.map((c) =>
         c.id === editCardId
@@ -816,6 +822,8 @@ export default function KoiCardShopApp() {
               language: fLang,
               quantity: qty,
               initialQuantity: totalInitialQty,
+              totalBaseCost: nextTotalBaseCost,
+              purchaseLots: [{ date: prevCard?.date || TODAY, qty: totalInitialQty, unitPrice: baseBuyPrice }],
               baseBuyPrice,
               shippingPerUnit: 0,
               buyPrice: baseBuyPrice,
@@ -849,66 +857,153 @@ export default function KoiCardShopApp() {
       if (!isFromTrade) {
         const matchPurchase = (t: any) =>
           (t.referenceId === editCardId && t.referenceType === "CARD_PURCHASE") ||
-          t.id === "tx_" + editCardId;
-        const hasExistingPurchase = nextTx.some(matchPurchase);
+          t.id === "tx_" + editCardId ||
+          String(t.id || "").startsWith("tx_c_" + editCardId + "_");
+        // Consolidate to a single accurate purchase transaction matching edited modal * total units
+        nextTx = nextTx.filter((t) => !matchPurchase(t));
         if (baseBuyPrice > 0) {
-          if (hasExistingPurchase) {
-            nextTx = nextTx.map((t) =>
-              matchPurchase(t)
-                ? {
-                    ...t,
-                    category: purchaseCat,
-                    amount: baseBuyPrice * totalInitialQty,
-                    desc: `Beli ${fName.trim()} (${cond}) x${totalInitialQty}`,
-                    referenceId: editCardId,
-                    referenceType: "CARD_PURCHASE",
-                  }
-                : t
-            );
-          } else {
-            nextTx = [
-              {
-                id: "tx_" + editCardId,
-                type: "EXPENSE",
-                category: purchaseCat,
-                amount: baseBuyPrice * totalInitialQty,
-                date: prevCard?.date || TODAY,
-                desc: `Beli ${fName.trim()} (${cond}) x${totalInitialQty}`,
-                referenceId: editCardId,
-                referenceType: "CARD_PURCHASE",
-              },
-              ...nextTx,
-            ];
-          }
-        } else if (hasExistingPurchase) {
-          nextTx = nextTx.filter((t) => !matchPurchase(t));
+          nextTx = [
+            {
+              id: "tx_" + editCardId,
+              type: "EXPENSE",
+              category: purchaseCat,
+              amount: nextTotalBaseCost,
+              date: prevCard?.date || TODAY,
+              desc: `Beli ${fName.trim()} (${cond}) x${totalInitialQty}`,
+              referenceId: editCardId,
+              referenceType: "CARD_PURCHASE",
+            },
+            ...nextTx,
+          ];
         }
       }
 
       const affectedBatches = [fBatch, oldBatchId].filter(Boolean);
       const affectedAvgGroups: Array<{ productKey: string; batchId: string }> = [];
-      if (effectiveAvg || prevCard?.averageCost || fBatch || oldBatchId) {
-        affectedAvgGroups.push({ productKey, batchId: fBatch || "" });
-        if (oldProductKey && (oldProductKey !== productKey || oldBatchId !== fBatch)) {
-          affectedAvgGroups.push({ productKey: oldProductKey, batchId: oldBatchId || "" });
-        }
+      if (fBatch) affectedAvgGroups.push({ productKey, batchId: fBatch });
+      if (oldBatchId && (oldProductKey !== productKey || oldBatchId !== fBatch)) {
+        affectedAvgGroups.push({ productKey: oldProductKey, batchId: oldBatchId });
       }
 
       recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, affectedBatches, affectedAvgGroups);
       setShowAddModal(false);
       notify("Item, Average Modal & Mutasi Keuangan diperbarui!");
     } else {
+      // If adding into a Batch and an item with the same name+category+TCG already exists in that batch
+      // (even if previously 100% SOLD!), merge into that 1 card and average modal across ALL units including Sold!
+      const existingSameInBatch = fBatch
+        ? cards.find(
+            (c) =>
+              (c.batchId || "") === fBatch &&
+              c.tcg === fTcg &&
+              getCardNormalizedProductKey(c) === productKey
+          )
+        : null;
+
+      if (existingSameInBatch) {
+        const prevTotalUnits = getCardTotalUnits(existingSameInBatch, sales, trades);
+        const prevTotalBaseCost = getCardTotalBaseCost(existingSameInBatch, prevTotalUnits);
+        const prevLots =
+          Array.isArray(existingSameInBatch.purchaseLots) && existingSameInBatch.purchaseLots.length > 0
+            ? existingSameInBatch.purchaseLots
+            : [
+                {
+                  date: existingSameInBatch.date || TODAY,
+                  qty: prevTotalUnits,
+                  unitPrice: Number(existingSameInBatch.baseBuyPrice || 0),
+                },
+              ];
+
+        const mergedActiveQty = Math.max(0, Number(existingSameInBatch.quantity || 0)) + qty;
+        const mergedTotalUnits = prevTotalUnits + qty;
+        const mergedTotalBaseCost = prevTotalBaseCost + baseBuyPrice * qty;
+        const mergedAvgBasePrice = Math.round(mergedTotalBaseCost / Math.max(1, mergedTotalUnits));
+        const nextLots = [...prevLots, { date: TODAY, qty, unitPrice: baseBuyPrice }];
+
+        const nextCards = cards.map((c) =>
+          c.id === existingSameInBatch.id
+            ? {
+                ...c,
+                quantity: mergedActiveQty,
+                initialQuantity: mergedTotalUnits,
+                totalBaseCost: mergedTotalBaseCost,
+                purchaseLots: nextLots,
+                baseBuyPrice: mergedAvgBasePrice,
+                buyPrice: mergedAvgBasePrice,
+                targetPrice: targetPrice || c.targetPrice,
+                set: fSet.trim() || c.set || "-",
+                imageUrl: fImg || c.imageUrl,
+                status: "AVAILABLE",
+                averageCost: true,
+                productKey,
+              }
+            : c
+        );
+
+        const nextTx =
+          baseBuyPrice > 0
+            ? [
+                {
+                  id: `tx_c_${existingSameInBatch.id}_${Date.now()}`,
+                  type: "EXPENSE",
+                  category: purchaseCat,
+                  amount: baseBuyPrice * qty,
+                  date: TODAY,
+                  desc: `Tambah stok ${existingSameInBatch.name} (${cond}) x${qty}`,
+                  referenceId: existingSameInBatch.id,
+                  referenceType: "CARD_PURCHASE",
+                },
+                ...transactions,
+              ]
+            : transactions;
+
+        recalcBatchAndAvg(
+          nextCards,
+          sales,
+          nextTx,
+          batches,
+          fBatch,
+          [{ productKey, batchId: fBatch }]
+        );
+        setShowAddModal(false);
+        setTab("collection");
+        setPage("collection");
+        notify(
+          `Digabung ke ${existingSameInBatch.name} (Stok x${mergedActiveQty}) — modal rata-rata & List Sold diperbarui!`
+        );
+        return;
+      }
+
       const id = "c_" + Date.now();
       const detectedLang = detectCardLanguage({ lang: fLang, name: fName, set: fSet, number: fNumber, imageUrl: fImg });
       const newCard = {
-        id, tcg: fTcg, cardType: fCat, condition: cond, name: fName.trim(), set: fSet.trim() || "-",
-        number: fNumber.trim(), lang: detectedLang, language: detectedLang,
-        quantity: qty, initialQuantity: qty, baseBuyPrice, shippingPerUnit: 0, buyPrice: baseBuyPrice,
-        targetPrice, batchId: fBatch, imageUrl: fImg, averageCost: effectiveAvg, productKey, status: "AVAILABLE", date: TODAY,
+        id,
+        tcg: fTcg,
+        cardType: fCat,
+        condition: cond,
+        name: fName.trim(),
+        set: fSet.trim() || "-",
+        number: fNumber.trim(),
+        lang: detectedLang,
+        language: detectedLang,
+        quantity: qty,
+        initialQuantity: qty,
+        totalBaseCost: baseBuyPrice * qty,
+        purchaseLots: [{ date: TODAY, qty, unitPrice: baseBuyPrice }],
+        baseBuyPrice,
+        shippingPerUnit: 0,
+        buyPrice: baseBuyPrice,
+        targetPrice,
+        batchId: fBatch,
+        imageUrl: fImg,
+        averageCost: effectiveAvg,
+        productKey,
+        status: "AVAILABLE",
+        date: TODAY,
       };
       const nextCards = [newCard, ...cards];
       const nextTx = baseBuyPrice > 0
-        ? [{ id: "tx_" + id, type: "EXPENSE", category: fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu", amount: baseBuyPrice * qty, date: TODAY, desc: `Beli ${fName.trim()} (${cond}) x${qty}`, referenceId: id, referenceType: "CARD_PURCHASE" }, ...transactions]
+        ? [{ id: "tx_" + id, type: "EXPENSE", category: purchaseCat, amount: baseBuyPrice * qty, date: TODAY, desc: `Beli ${fName.trim()} (${cond}) x${qty}`, referenceId: id, referenceType: "CARD_PURCHASE" }, ...transactions]
         : transactions;
       const avgGroups = effectiveAvg ? [{ productKey, batchId: fBatch || "" }] : [];
       recalcBatchAndAvg(nextCards, sales, nextTx, batches, fBatch || undefined, avgGroups);
@@ -3017,6 +3112,11 @@ export default function KoiCardShopApp() {
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                           <p className="text-[11px] text-slate-500 truncate">{c.condition} · {c.tcg}</p>
+                          {Array.isArray(c.purchaseLots) && c.purchaseLots.length > 1 && (
+                            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                              Avg {c.purchaseLots.length}x beli
+                            </span>
+                          )}
                           {c.sourceTradeId && (
                             <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700">
                               Hasil Trade
@@ -4011,11 +4111,35 @@ export default function KoiCardShopApp() {
                 </select>
               </div>
 
-              {fBatch && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-900">
-                  <b>Otomatis Average & Bagi Ongkir Batch:</b> ongkir & modal item dengan nama dan kategori sama di batch ini otomatis dirata-ratakan (termasuk yang sudah Sold).
-                </div>
-              )}
+              {fBatch && (() => {
+                const draftCond = fCat === "SLAB" ? `${fComp} ${fGradeVal}` : fCat === "BOX" ? "Sealed Box" : fCat === "PACK" ? "Booster Pack" : "RAW";
+                const draftKey = makeProductKey(fCat, fName, draftCond);
+                const matchInBatch =
+                  !editCardId && fName.trim()
+                    ? cards.find(
+                        (c) =>
+                          (c.batchId || "") === fBatch &&
+                          c.tcg === fTcg &&
+                          getCardNormalizedProductKey(c) === draftKey
+                      )
+                    : null;
+                if (matchInBatch) {
+                  const prevTotal = getCardTotalUnits(matchInBatch, sales, trades);
+                  const prevSold = Math.max(0, prevTotal - Math.max(0, Number(matchInBatch.quantity || 0)));
+                  return (
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-[11px] text-blue-900">
+                      <b>Otomatis Digabung jadi 1 Kartu:</b> &ldquo;{matchInBatch.name}&rdquo; sudah ada di batch ini
+                      ({prevTotal} unit total{prevSold > 0 ? `, ${prevSold} sudah Sold` : ""}). Qty akan bertambah &
+                      modal langsung dirata-ratakan dari <b>seluruh unit termasuk yang sudah Sold</b>.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-900">
+                    <b>Otomatis Average & Bagi Ongkir Batch:</b> ongkir & modal item dengan nama dan kategori sama di batch ini otomatis digabung jadi 1 kartu & dirata-ratakan (termasuk yang sudah Sold).
+                  </div>
+                );
+              })()}
 
               <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">Simpan</button>
             </form>

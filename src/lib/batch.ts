@@ -13,6 +13,75 @@ export interface BatchRecord {
   shippingLegs?: BatchShippingLeg[];
 }
 
+export interface PurchaseLot {
+  date: string;
+  qty: number;
+  unitPrice: number;
+}
+
+export function makeProductKey(cardType: string, name: string, condition?: string): string {
+  const cleanName = String(name || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+  const condPart =
+    cardType === "SLAB" && condition
+      ? `::${String(condition).trim().replace(/\s+/g, " ").toLowerCase()}`
+      : "";
+  return `${cardType}::${cleanName}${condPart}`;
+}
+
+export function getCardNormalizedProductKey(card: any): string {
+  return makeProductKey(card?.cardType || "RAW", card?.name || "", card?.condition || "");
+}
+
+/**
+ * Computes the true total units ever acquired for a card:
+ * active stock + sold units + traded-out units (always >= initialQuantity and >= 1).
+ */
+export function getCardTotalUnits(card: any, sales: any[] = [], trades: any[] = []): number {
+  const activeQty = Math.max(0, Number(card?.quantity || 0));
+  const soldQty = sales
+    .filter((s) => !s?.isTrade && s?.cardId === card?.id)
+    .reduce((sum, s) => sum + Math.max(1, Number(s?.quantity || 1)), 0);
+  const tradedQty = trades.reduce(
+    (sum, tr) =>
+      sum +
+      (tr?.givenItems || [])
+        .filter((g: any) => g?.cardId === card?.id)
+        .reduce((gs: number, g: any) => gs + Math.max(1, Number(g?.quantity || 1)), 0),
+    0
+  );
+  const derivedTotal = activeQty + soldQty + tradedQty;
+  const storedInit = Math.max(0, Number(card?.initialQuantity || 0));
+  return Math.max(1, derivedTotal, storedInit);
+}
+
+/**
+ * Computes the exact cumulative purchase cost (excluding batch shipping) for all units
+ * of a card (both remaining stock and already-sold/traded units).
+ */
+export function getCardTotalBaseCost(card: any, totalUnits: number): number {
+  if (Array.isArray(card?.purchaseLots) && card.purchaseLots.length > 0) {
+    const lotUnits = card.purchaseLots.reduce(
+      (sum: number, l: PurchaseLot) => sum + Math.max(0, Number(l?.qty || 0)),
+      0
+    );
+    const lotCost = card.purchaseLots.reduce(
+      (sum: number, l: PurchaseLot) =>
+        sum + Math.max(0, Number(l?.qty || 0)) * Math.max(0, Number(l?.unitPrice || 0)),
+      0
+    );
+    if (lotUnits === totalUnits && lotCost >= 0) {
+      return lotCost;
+    }
+  }
+  if (typeof card?.totalBaseCost === "number" && Number.isFinite(card.totalBaseCost) && card.totalBaseCost >= 0) {
+    return card.totalBaseCost;
+  }
+  return Math.max(0, Number(card?.baseBuyPrice || 0)) * Math.max(1, totalUnits);
+}
+
 export function getBatchShippingLegs(batch: any, fallbackDate: string): BatchShippingLeg[] {
   if (Array.isArray(batch?.shippingLegs) && batch.shippingLegs.length > 0) {
     return batch.shippingLegs.map((leg: any, idx: number) => ({
@@ -40,13 +109,15 @@ export function sumBatchShipping(legs: BatchShippingLeg[]): number {
 /**
  * Recalculates shipping cost per unit for specified batches (supporting multi-leg shipping),
  * updates linked Keuangan transactions (1 locked expense per leg by date), and recomputes
- * Average Costing across BOTH active cards and already-sold entries in the same productKey+batch group.
+ * Average Costing across ALL units (active stock + already-sold + traded units) in the same
+ * (productKey + batchId) group, syncing BOTH Collection cards and List Sold records.
  */
 export function recalcBatchesAndAverages(params: {
   cards: any[];
   sales: any[];
   transactions: any[];
   batches: BatchRecord[];
+  trades?: any[];
   affectedBatchIds?: string[];
   affectedAvgGroups?: Array<{ productKey: string; batchId: string }>;
   today: string;
@@ -58,21 +129,21 @@ export function recalcBatchesAndAverages(params: {
   let updatedCards = [...params.cards];
   let updatedSales = [...params.sales];
   let updatedTx = [...params.transactions];
+  const trades = params.trades || [];
 
   const batchIds = Array.from(
     new Set((params.affectedBatchIds || []).filter((id) => Boolean(id)))
   );
   const avgGroupMap = new Map<string, { productKey: string; batchId: string }>();
   for (const grp of params.affectedAvgGroups || []) {
-    if (!grp?.productKey) continue;
-    const bId = grp.batchId || "";
-    avgGroupMap.set(`${grp.productKey}|||${bId}`, {
+    if (!grp?.productKey || !grp?.batchId) continue;
+    avgGroupMap.set(`${grp.productKey}|||${grp.batchId}`, {
       productKey: grp.productKey,
-      batchId: bId,
+      batchId: grp.batchId,
     });
   }
 
-  // 1. Recalculate shipping split for every affected batch
+  // 1. Recalculate shipping split for every affected batch (counting ALL units including already-sold!)
   for (const batchId of batchIds) {
     const batch = params.batches.find((b) => b.id === batchId);
 
@@ -90,32 +161,43 @@ export function recalcBatchesAndAverages(params: {
     const totalShipping = sumBatchShipping(legs);
 
     const bCards = updatedCards.filter((c) => c.batchId === batchId);
-    const totalUnits = bCards.reduce(
-      (s, c) => s + Math.max(1, Number(c.initialQuantity || c.quantity || 1)),
+    const totalUnitsInBatch = bCards.reduce(
+      (sum, c) => sum + getCardTotalUnits(c, updatedSales, trades),
       0
     );
-    const shipPerUnit = totalUnits > 0 ? Math.round(totalShipping / totalUnits) : 0;
+    const shipPerUnit = totalUnitsInBatch > 0 ? Math.round(totalShipping / totalUnitsInBatch) : 0;
 
     updatedCards = updatedCards.map((c) => {
       if (c.batchId !== batchId) return c;
-      if (c.productKey) {
-        avgGroupMap.set(`${c.productKey}|||${batchId}`, {
-          productKey: c.productKey,
-          batchId,
-        });
-      }
+      const normKey = getCardNormalizedProductKey(c);
+      const totalUnits = getCardTotalUnits(c, updatedSales, trades);
+      const totalBaseCost = getCardTotalBaseCost(c, totalUnits);
+      const avgBaseUnit = Math.round(totalBaseCost / Math.max(1, totalUnits));
+      avgGroupMap.set(`${normKey}|||${batchId}`, {
+        productKey: normKey,
+        batchId,
+      });
       return {
         ...c,
+        productKey: normKey,
+        initialQuantity: totalUnits,
+        totalBaseCost,
+        baseBuyPrice: avgBaseUnit,
         averageCost: true,
         shippingPerUnit: shipPerUnit,
-        buyPrice: Number(c.baseBuyPrice || 0) + shipPerUnit,
+        buyPrice: Math.round((totalBaseCost + totalUnits * shipPerUnit) / Math.max(1, totalUnits)),
       };
     });
 
     updatedSales = updatedSales.map((s) => {
       const parent = updatedCards.find((c) => c.id === s.cardId);
       if (parent && parent.batchId === batchId) {
-        return { ...s, batchId: parent.batchId, buyPrice: parent.buyPrice };
+        return {
+          ...s,
+          batchId: parent.batchId,
+          productKey: parent.productKey,
+          buyPrice: parent.buyPrice,
+        };
       }
       return s;
     });
@@ -141,35 +223,35 @@ export function recalcBatchesAndAverages(params: {
     }
   }
 
-  // 2. Recalculate Average Costing per (productKey + batchId) group ONLY for items inside a Batch
+  // 2. Recalculate Average Costing per (normalized productKey + batchId) across ALL units (active + sold + traded)
   for (const { productKey, batchId } of avgGroupMap.values()) {
     if (!batchId) continue;
     const same = updatedCards.filter(
-      (c) => c.productKey === productKey && (c.batchId || "") === batchId
+      (c) => getCardNormalizedProductKey(c) === productKey && (c.batchId || "") === batchId
     );
     if (same.length === 0) continue;
 
-    const totalCost = same.reduce(
-      (sum, c) =>
-        sum +
-        (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) *
-          Math.max(1, Number(c.initialQuantity || c.quantity || 1)),
-      0
-    );
-    const totalUnits = same.reduce(
-      (sum, c) => sum + Math.max(1, Number(c.initialQuantity || c.quantity || 1)),
-      0
-    );
-    const avg = Math.round(totalCost / Math.max(1, totalUnits));
+    let groupTotalCost = 0;
+    let groupTotalUnits = 0;
+    for (const c of same) {
+      const units = getCardTotalUnits(c, updatedSales, trades);
+      const baseCost = getCardTotalBaseCost(c, units);
+      const shipCost = Math.max(0, Number(c.shippingPerUnit || 0)) * units;
+      groupTotalCost += baseCost + shipCost;
+      groupTotalUnits += units;
+    }
+
+    const avg = Math.round(groupTotalCost / Math.max(1, groupTotalUnits));
     const sameIds = new Set(same.map((c) => c.id));
 
     updatedCards = updatedCards.map((c) =>
-      sameIds.has(c.id) ? { ...c, buyPrice: avg } : c
+      sameIds.has(c.id) ? { ...c, productKey, buyPrice: avg } : c
     );
     updatedSales = updatedSales.map((s) =>
       sameIds.has(s.cardId) ||
-      (s.productKey === productKey && (s.batchId || "") === batchId)
-        ? { ...s, buyPrice: avg }
+      (makeProductKey(s.cardType || "RAW", s.cardName || "", s.condition || "") === productKey &&
+        (s.batchId || "") === batchId)
+        ? { ...s, productKey, buyPrice: avg }
         : s
     );
   }
