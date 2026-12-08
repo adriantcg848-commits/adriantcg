@@ -4193,65 +4193,8 @@ export default function KoiCardShopApp() {
               </div>
             )}
 
-            {editCardId && editingCardObj && editModalTab === "RESTOCK" ? (() => {
-              const prevTotal = getCardTotalUnits(editingCardObj, sales, trades);
-              const prevActive = Math.max(0, Number(editingCardObj.quantity || 0));
-              const prevSold = Math.max(0, prevTotal - prevActive);
-              const prevBaseCost = getCardTotalBaseCost(editingCardObj, prevTotal);
-              const addQtyNum = Math.max(1, parseInt(String(rQty || "").replace(/\D/g, ""), 10) || 1);
-              const addPriceNum = parseDots(rBuy);
-              const nextActive = prevActive + addQtyNum;
-              const nextTotal = prevTotal + addQtyNum;
-              const nextBaseCost = prevBaseCost + addPriceNum * addQtyNum;
-              const linkedBatch = editingCardObj.batchId
-                ? batches.find((b) => b.id === editingCardObj.batchId)
-                : null;
-              const batchShipTotal = linkedBatch
-                ? sumBatchShipping(getBatchShippingLegs(linkedBatch, TODAY))
-                : 0;
-              const otherBatchUnits = editingCardObj.batchId
-                ? cards
-                    .filter((c) => c.batchId === editingCardObj.batchId && c.id !== editingCardObj.id)
-                    .reduce((s, c) => s + getCardTotalUnits(c, sales, trades), 0)
-                : 0;
-              const estShipPerUnit =
-                linkedBatch && otherBatchUnits + nextTotal > 0
-                  ? Math.round(batchShipTotal / (otherBatchUnits + nextTotal))
-                  : 0;
-              const estAvgUnit = Math.round(
-                (nextBaseCost + nextTotal * estShipPerUnit) / Math.max(1, nextTotal)
-              );
-              const lots =
-                Array.isArray(editingCardObj.purchaseLots) && editingCardObj.purchaseLots.length > 0
-                  ? editingCardObj.purchaseLots
-                  : [
-                      {
-                        date: editingCardObj.date || TODAY,
-                        qty: prevTotal,
-                        unitPrice: Number(editingCardObj.baseBuyPrice || 0),
-                      },
-                    ];
-
-              return (
+            {editCardId && editingCardObj && editModalTab === "RESTOCK" ? (
                 <form onSubmit={handleRestockCard} className="space-y-3 text-xs">
-                  {/* Current card summary */}
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-extrabold text-slate-900 truncate">{editingCardObj.name}</p>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700 shrink-0">
-                        Stok x{prevActive}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      {editingCardObj.condition} · {editingCardObj.tcg}
-                      {linkedBatch ? ` · Batch: ${linkedBatch.name}` : " · Tanpa Batch"}
-                    </p>
-                    <p className="text-[11px] text-slate-600">
-                      Total unit: <b>{prevTotal}</b> ({prevActive} aktif{prevSold > 0 ? `, ${prevSold} Sold` : ""})
-                      {" · "}Modal sekarang: <b>{formatIDR(editingCardObj.buyPrice)}/unit</b>
-                    </p>
-                  </div>
-
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-500 mb-1">Tanggal Beli</label>
@@ -4308,59 +4251,14 @@ export default function KoiCardShopApp() {
                     </div>
                   </div>
 
-                  {/* Live Average Preview */}
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-[11px] text-emerald-950 space-y-1">
-                    <p className="font-extrabold text-emerald-800">Preview Setelah Ditambah:</p>
-                    <div className="flex justify-between">
-                      <span>Stok Aktif:</span>
-                      <span className="font-bold">x{prevActive} → x{nextActive} (+{addQtyNum})</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Total Unit (termasuk Sold):</span>
-                      <span className="font-bold">{prevTotal} → {nextTotal} unit</span>
-                    </div>
-                    {addPriceNum > 0 && (
-                      <>
-                        <div className="flex justify-between">
-                          <span>Modal Rata-rata Baru:</span>
-                          <span className="font-extrabold text-emerald-700">
-                            {formatIDR(estAvgUnit)}/unit
-                          </span>
-                        </div>
-                        <div className="flex justify-between text-slate-600">
-                          <span>Mutasi Pengeluaran Baru:</span>
-                          <span className="font-bold text-rose-600">-{formatIDR(addPriceNum * addQtyNum)}</span>
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  {/* Purchase history breakdown */}
-                  {lots.length > 0 && (
-                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
-                      <p className="text-[10px] font-bold uppercase text-slate-400">
-                        Riwayat Pembelian Item Ini ({lots.length}x)
-                      </p>
-                      <div className="space-y-0.5 max-h-24 overflow-y-auto">
-                        {lots.map((l: any, i: number) => (
-                          <div key={i} className="flex justify-between text-[10px] text-slate-600">
-                            <span>{i + 1}. {l.date || "-"} · x{l.qty}</span>
-                            <span className="font-bold text-slate-800">{formatIDR(l.unitPrice)}/unit</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   <button
                     type="submit"
                     className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl transition"
                   >
-                    Tambah +{addQtyNum} Stok & Hitung Rata-Rata
+                    Simpan Tambah Stok
                   </button>
                 </form>
-              );
-            })() : (
+            ) : (
             <form onSubmit={handleSaveCard} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <div>
