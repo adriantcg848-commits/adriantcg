@@ -276,7 +276,6 @@ export default function KoiCardShopApp() {
   const [editBatchId, setEditBatchId] = useState("");
 
   const [showTxModal, setShowTxModal] = useState(false);
-  const [editTxId, setEditTxId] = useState<string | null>(null);
   const [txType, setTxType] = useState<"EXPENSE" | "INCOME">("EXPENSE");
   const [txCat, setTxCat] = useState("");
   const [txAmt, setTxAmt] = useState("");
@@ -701,8 +700,16 @@ export default function KoiCardShopApp() {
     setLockTcgField(lockTcg);
     setFTcg(pf.tcg || "Pokémon");
     setFCat(type);
-    setFComp("PSA");
-    setFGradeVal(defaultGrade.startsWith("PSA ") ? defaultGrade.replace("PSA ", "") : "10");
+    if (ex && ex.cardType === "SLAB" && ex.condition) {
+      const parts = String(ex.condition).trim().split(/\s+/);
+      const comp = parts[0] && GRADING_COMPANIES.includes(parts[0]) ? parts[0] : "PSA";
+      const gVal = parts.slice(1).join(" ") || GRADING_SCALE[comp][0];
+      setFComp(comp);
+      setFGradeVal(gVal);
+    } else {
+      setFComp("PSA");
+      setFGradeVal(defaultGrade.startsWith("PSA ") ? defaultGrade.replace("PSA ", "") : "10");
+    }
     const rawPrefillName = pf.name || "";
     const prefillVar = !ex ? (pf.variant || "") : "";
     const nameWithVariant =
@@ -793,19 +800,127 @@ export default function KoiCardShopApp() {
     const productKey = `${fCat}::${fName.trim().toLowerCase()}`;
 
     if (editCardId) {
-      const nextCards = cards.map((c) =>
+      const prevCard = cards.find((c) => c.id === editCardId);
+      const oldBatchId = prevCard?.batchId || "";
+      const soldUnits = sales
+        .filter((s) => !s.isTrade && s.cardId === editCardId)
+        .reduce((sum, s) => sum + Number(s.quantity || 1), 0);
+      const tradedUnits = trades.reduce(
+        (sum, tr) =>
+          sum +
+          (tr.givenItems || [])
+            .filter((g) => g.cardId === editCardId)
+            .reduce((gs, g) => gs + Number(g.quantity || 1), 0),
+        0
+      );
+      const totalInitialQty = qty + soldUnits + tradedUnits;
+      const purchaseCat = fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu";
+
+      let nextCards = cards.map((c) =>
         c.id === editCardId
-          ? { ...c, tcg: fTcg, cardType: fCat, condition: cond, name: fName.trim(), set: fSet.trim() || "-", number: fNumber.trim(), lang: fLang, language: fLang, quantity: qty, initialQuantity: qty, baseBuyPrice, buyPrice: baseBuyPrice, targetPrice, batchId: fBatch, imageUrl: fImg, averageCost: fAvg, productKey }
+          ? {
+              ...c,
+              tcg: fTcg,
+              cardType: fCat,
+              condition: cond,
+              name: fName.trim(),
+              set: fSet.trim() || "-",
+              number: fNumber.trim(),
+              lang: fLang,
+              language: fLang,
+              quantity: qty,
+              initialQuantity: totalInitialQty,
+              baseBuyPrice,
+              shippingPerUnit: 0,
+              buyPrice: baseBuyPrice,
+              targetPrice,
+              batchId: fBatch,
+              imageUrl: fImg,
+              averageCost: fAvg,
+              productKey,
+            }
           : c
       );
-      const nextTx = transactions.map((t) =>
-        t.referenceId === editCardId && t.referenceType === "CARD_PURCHASE"
-          ? { ...t, amount: baseBuyPrice * qty, desc: `Beli ${fName.trim()} (${cond}) x${qty}` }
-          : t
+
+      let nextSales = sales.map((s) =>
+        s.cardId === editCardId
+          ? {
+              ...s,
+              cardName: fName.trim(),
+              set: fSet.trim() || "-",
+              cardType: fCat,
+              condition: cond,
+              imageUrl: fImg,
+              batchId: fBatch,
+              productKey,
+              buyPrice: baseBuyPrice,
+            }
+          : s
       );
-      recalcBatchAndAvg(nextCards, sales, nextTx, batches, fBatch || undefined, fAvg ? productKey : undefined);
+
+      let nextTx = [...transactions];
+      const isFromTrade = Boolean(prevCard?.sourceTradeId);
+      if (!isFromTrade) {
+        const matchPurchase = (t: any) =>
+          (t.referenceId === editCardId && t.referenceType === "CARD_PURCHASE") ||
+          t.id === "tx_" + editCardId;
+        const hasExistingPurchase = nextTx.some(matchPurchase);
+        if (baseBuyPrice > 0) {
+          if (hasExistingPurchase) {
+            nextTx = nextTx.map((t) =>
+              matchPurchase(t)
+                ? {
+                    ...t,
+                    category: purchaseCat,
+                    amount: baseBuyPrice * totalInitialQty,
+                    desc: `Beli ${fName.trim()} (${cond}) x${totalInitialQty}`,
+                    referenceId: editCardId,
+                    referenceType: "CARD_PURCHASE",
+                  }
+                : t
+            );
+          } else {
+            nextTx = [
+              {
+                id: "tx_" + editCardId,
+                type: "EXPENSE",
+                category: purchaseCat,
+                amount: baseBuyPrice * totalInitialQty,
+                date: prevCard?.date || TODAY,
+                desc: `Beli ${fName.trim()} (${cond}) x${totalInitialQty}`,
+                referenceId: editCardId,
+                referenceType: "CARD_PURCHASE",
+              },
+              ...nextTx,
+            ];
+          }
+        } else if (hasExistingPurchase) {
+          nextTx = nextTx.filter((t) => !matchPurchase(t));
+        }
+      }
+
+      // If card left an old batch, recalculate that old batch's shipping split too
+      if (oldBatchId && oldBatchId !== fBatch) {
+        const oldBatch = batches.find((b) => b.id === oldBatchId);
+        if (oldBatch) {
+          const oldBCards = nextCards.filter((c) => c.batchId === oldBatchId);
+          const oldUnits = oldBCards.reduce((s, c) => s + Math.max(1, Number(c.initialQuantity || 1)), 0);
+          const oldShipPerUnit = oldUnits > 0 ? Math.round(Number(oldBatch.shippingCost || 0) / oldUnits) : 0;
+          nextCards = nextCards.map((c) =>
+            c.batchId === oldBatchId
+              ? { ...c, shippingPerUnit: oldShipPerUnit, buyPrice: Number(c.baseBuyPrice || 0) + oldShipPerUnit }
+              : c
+          );
+          nextSales = nextSales.map((s) => {
+            const parent = nextCards.find((c) => c.id === s.cardId);
+            return parent ? { ...s, buyPrice: parent.buyPrice } : s;
+          });
+        }
+      }
+
+      recalcBatchAndAvg(nextCards, nextSales, nextTx, batches, fBatch || undefined, fAvg ? productKey : undefined);
       setShowAddModal(false);
-      notify("Item & Keuangan diperbarui!");
+      notify("Item & Mutasi Keuangan otomatis diperbarui!");
     } else {
       const id = "c_" + Date.now();
       const detectedLang = detectCardLanguage({ lang: fLang, name: fName, set: fSet, number: fNumber, imageUrl: fImg });
@@ -1052,7 +1167,6 @@ export default function KoiCardShopApp() {
   }
 
   function openAddTxModal() {
-    setEditTxId(null);
     setTxDate(TODAY);
     setTxType("EXPENSE");
     setTxCat("");
@@ -1061,45 +1175,22 @@ export default function KoiCardShopApp() {
     setShowTxModal(true);
   }
 
-  function openEditTxModal(t: any) {
-    setEditTxId(t.id);
-    setTxDate(t.date || TODAY);
-    setTxType(t.type === "INCOME" ? "INCOME" : "EXPENSE");
-    setTxCat(t.category || "");
-    setTxAmt(formatDots(t.amount));
-    setTxDesc(t.desc || "");
-    setShowTxModal(true);
-  }
-
   function handleSaveTransaction(e: React.FormEvent) {
     e.preventDefault();
     const amount = parseDots(txAmt);
-    if (editTxId) {
-      setTransactions(
-        transactions.map((t) =>
-          t.id === editTxId
-            ? { ...t, type: txType, category: txCat.trim(), amount, date: txDate || TODAY, desc: txDesc.trim() }
-            : t
-        )
-      );
-      setShowTxModal(false);
-      setEditTxId(null);
-      notify("Catatan transaksi diperbarui!");
-    } else {
-      setTransactions([
-        {
-          id: "tx_" + Date.now(),
-          type: txType,
-          category: txCat.trim(),
-          amount,
-          date: txDate || TODAY,
-          desc: txDesc.trim(),
-        },
-        ...transactions,
-      ]);
-      setShowTxModal(false);
-      notify("Transaksi dicatat!");
-    }
+    setTransactions([
+      {
+        id: "tx_" + Date.now(),
+        type: txType,
+        category: txCat.trim(),
+        amount,
+        date: txDate || TODAY,
+        desc: txDesc.trim(),
+      },
+      ...transactions,
+    ]);
+    setShowTxModal(false);
+    notify("Transaksi manual dicatat!");
   }
 
   function handleDeleteTransaction(txId: string) {
@@ -3162,14 +3253,93 @@ export default function KoiCardShopApp() {
         })()}
 
         {/* KEUANGAN */}
-        {page === "finance" && (
+        {page === "finance" && (() => {
+          // Trade Financial Analytics
+          let totalTradeDealProfit = 0;
+          let totalTradeModalOut = 0;
+          let totalTradeCashIn = 0;
+          let totalTradeCashOut = 0;
+          let totalTradeEstValueGain = 0;
+
+          const tradeCreatedCardIds = new Set<string>();
+          const tradeBreakdown = trades.map((tr) => {
+            const modalOut = Number(tr.totalGivenCost || 0);
+            const cashIn = tr.cashDirection === "CASH_IN" ? Number(tr.cashAmount || 0) : 0;
+            const cashOut = tr.cashDirection === "CASH_OUT" ? Number(tr.cashAmount || 0) : 0;
+            const targetIn = (tr.receivedItems || []).reduce((sum, r) => {
+              tradeCreatedCardIds.add(r.createdCardId);
+              const liveCard = cards.find((c) => c.id === r.createdCardId);
+              const unitTarget = Number(liveCard?.targetPrice || r.targetPrice || r.tradeValue || 0);
+              return sum + unitTarget * Math.max(1, Number(r.quantity || 1));
+            }, 0);
+            const dealProfit = Number(tr.netValueDiff || 0);
+            const estProfitVsModal = targetIn + cashIn - (modalOut + cashOut);
+
+            totalTradeDealProfit += dealProfit;
+            totalTradeModalOut += modalOut + cashOut;
+            totalTradeCashIn += cashIn;
+            totalTradeCashOut += cashOut;
+            totalTradeEstValueGain += estProfitVsModal;
+
+            return {
+              trade: tr,
+              modalOut,
+              cashIn,
+              cashOut,
+              targetIn,
+              dealProfit,
+              estProfitVsModal,
+            };
+          });
+
+          const netTradeCash = totalTradeCashIn - totalTradeCashOut;
+          const tradeEstRoiPct =
+            totalTradeModalOut > 0
+              ? Math.round((totalTradeEstValueGain / totalTradeModalOut) * 100)
+              : 0;
+
+          // Realized profit from selling cards that originally came from a Trade
+          const realizedTradeSales = sales.filter(
+            (s) => !s.isTrade && s.cardId && tradeCreatedCardIds.has(s.cardId)
+          );
+          const realizedTradeProfit = realizedTradeSales.reduce(
+            (sum, s) => sum + (Number(s.soldPrice || 0) - Number(s.buyPrice || 0)) * Math.max(1, Number(s.quantity || 1)),
+            0
+          );
+
+          const getTxSourceInfo = (t: any) => {
+            const refType = String(t.referenceType || "");
+            const idStr = String(t.id || "");
+            if (refType === "CARD_PURCHASE" || idStr.startsWith("tx_c_")) {
+              return { locked: true, label: "Collection", target: "collection" as const };
+            }
+            if (refType === "CARD_SALE" || idStr.startsWith("tx_s_")) {
+              return { locked: true, label: "List Sold", target: "sold" as const };
+            }
+            if (refType === "BATCH_SHIPPING" || idStr.startsWith("tx_b_")) {
+              return { locked: true, label: "Batch", target: "batch" as const };
+            }
+            if (refType === "TRADE_CASH" || idStr.startsWith("tx_tr_")) {
+              return { locked: true, label: "Trade", target: "trade" as const };
+            }
+            return { locked: false, label: "Manual", target: "manual" as const };
+          };
+
+          return (
           <div>
-            <div className="bg-white px-4 md:px-6 pt-4 pb-4 border-b border-slate-200 sticky top-0 md:top-16 z-10 flex items-center justify-between">
+            <div className="bg-white px-4 md:px-6 pt-4 pb-4 border-b border-slate-200 sticky top-0 md:top-16 z-10 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h1 className="text-lg md:text-xl font-extrabold">Laporan Keuangan</h1>
-                <p className="text-xs text-slate-500">Aset aktif & arus kas</p>
+                <p className="text-xs text-slate-500">Aset aktif, keuntungan trade & arus kas</p>
               </div>
               <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => openTradeModal(null)}
+                  className="flex items-center gap-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold px-3 py-2 rounded-xl transition"
+                >
+                  <ArrowLeftRight className="w-4 h-4" /> Trade
+                </button>
                 <button
                   onClick={() =>
                     exportExcel(
@@ -3177,11 +3347,11 @@ export default function KoiCardShopApp() {
                       transactions.map((t) => ({ Tanggal: t.date, Tipe: t.type, Kategori: t.category, Keterangan: t.desc, Nominal: t.amount }))
                     )
                   }
-                  className="flex items-center gap-1.5 bg-emerald-600 text-white text-xs font-semibold px-3 py-2 rounded-xl"
+                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl transition"
                 >
                   <Download className="w-4 h-4" /> Excel
                 </button>
-                <button onClick={openAddTxModal} className="bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl">
+                <button onClick={openAddTxModal} className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3.5 py-2 rounded-xl transition">
                   + Catat
                 </button>
               </div>
@@ -3221,6 +3391,159 @@ export default function KoiCardShopApp() {
                     <p className="text-base font-extrabold text-blue-700 mt-1">{formatShortIDR(netProfit)}</p>
                   </div>
                 </div>
+              </div>
+
+              {/* ANALISIS & KEUNTUNGAN TRADE */}
+              <div className="bg-white rounded-2xl border border-violet-200 overflow-hidden shadow-xs">
+                <div className="px-4 py-3 bg-violet-50/70 border-b border-violet-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg bg-violet-600 text-white flex items-center justify-center shrink-0">
+                      <ArrowLeftRight className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                        Analisis & Keuntungan Trade ({trades.length}x)
+                      </h3>
+                      <p className="text-[10px] text-slate-500">
+                        Keuntungan nilai deal, potensi profit vs modal, arus cash trade, & realisasi penjualan
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("collection");
+                        setPage("collection");
+                        setColSubTab("TRADES");
+                      }}
+                      className="text-[11px] font-bold text-violet-700 bg-white hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition"
+                    >
+                      Lihat Riwayat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openTradeModal(null)}
+                      className="text-[11px] font-bold text-white bg-violet-600 hover:bg-violet-700 px-2.5 py-1.5 rounded-lg transition"
+                    >
+                      + Trade Baru
+                    </button>
+                  </div>
+                </div>
+
+                {trades.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500 space-y-2">
+                    <p>Belum ada data trade. Mulai catat trade untuk memantau keuntungan deal & profit trade kamu di sini.</p>
+                  </div>
+                ) : (
+                  <div className="p-4 space-y-3.5">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <div className="bg-violet-50/60 border border-violet-100 rounded-xl p-3">
+                        <p className="text-[10px] font-bold uppercase text-violet-700">Keuntungan Nilai Deal</p>
+                        <p className={`text-sm sm:text-base font-extrabold mt-0.5 ${totalTradeDealProfit >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                          {totalTradeDealProfit > 0 ? "+" : ""}
+                          {formatShortIDR(totalTradeDealProfit)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">Nilai Masuk + Cash vs Keluar</p>
+                      </div>
+
+                      <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-3">
+                        <p className="text-[10px] font-bold uppercase text-emerald-700">Est. Profit Trade vs Modal</p>
+                        <p className={`text-sm sm:text-base font-extrabold mt-0.5 ${totalTradeEstValueGain >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                          {totalTradeEstValueGain > 0 ? "+" : ""}
+                          {formatShortIDR(totalTradeEstValueGain)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          ROI {tradeEstRoiPct >= 0 ? "+" : ""}{tradeEstRoiPct}% (Target + Cash vs Modal)
+                        </p>
+                      </div>
+
+                      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+                        <p className="text-[10px] font-bold uppercase text-slate-500">Arus Cash Trade (Net)</p>
+                        <p className={`text-sm sm:text-base font-extrabold mt-0.5 ${netTradeCash > 0 ? "text-emerald-700" : netTradeCash < 0 ? "text-rose-600" : "text-slate-700"}`}>
+                          {netTradeCash > 0 ? "+" : ""}
+                          {formatShortIDR(netTradeCash)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          +{formatShortIDR(totalTradeCashIn)} / -{formatShortIDR(totalTradeCashOut)}
+                        </p>
+                      </div>
+
+                      <div className="bg-blue-50/60 border border-blue-100 rounded-xl p-3">
+                        <p className="text-[10px] font-bold uppercase text-blue-700">Profit Terealisasi (Sold)</p>
+                        <p className={`text-sm sm:text-base font-extrabold mt-0.5 ${realizedTradeProfit >= 0 ? "text-blue-700" : "text-rose-600"}`}>
+                          {realizedTradeProfit > 0 ? "+" : ""}
+                          {formatShortIDR(realizedTradeProfit)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          {realizedTradeSales.length > 0
+                            ? `${realizedTradeSales.length} kartu hasil trade terjual`
+                            : "Belum ada kartu hasil trade terjual"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Rincian Keuntungan per Trade */}
+                    <div className="border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+                      <div className="px-3 py-2 bg-slate-50 text-[11px] font-bold text-slate-600 flex items-center justify-between">
+                        <span>Rincian Keuntungan per Trade</span>
+                        <span className="text-[10px] font-normal text-slate-400">
+                          Ubah dari tombol Edit untuk update otomatis
+                        </span>
+                      </div>
+                      {tradeBreakdown.map(({ trade: tr, modalOut, cashIn, cashOut, dealProfit, estProfitVsModal }) => {
+                        const outNames = tr.givenItems.map((g) => `${g.cardName} x${g.quantity}`).join(", ");
+                        const inNames = tr.receivedItems.map((r) => `${r.name} x${r.quantity}`).join(", ");
+                        return (
+                          <div key={tr.id} className="px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-slate-50/70 transition">
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-extrabold text-slate-900">{tr.date}</span>
+                                {tr.partner && tr.partner !== "-" && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-violet-100 text-violet-700">
+                                    {tr.partner}
+                                  </span>
+                                )}
+                                {cashIn > 0 && (
+                                  <span className="text-[10px] font-bold text-emerald-700">+Cash {formatShortIDR(cashIn)}</span>
+                                )}
+                                {cashOut > 0 && (
+                                  <span className="text-[10px] font-bold text-rose-600">-Cash {formatShortIDR(cashOut)}</span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-600 truncate">
+                                <span className="text-rose-700 font-semibold">{outNames}</span>
+                                {" → "}
+                                <span className="text-emerald-700 font-semibold">{inNames}</span>
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                Modal keluar: {formatIDR(modalOut)} · Nilai keluar: {formatIDR(tr.totalGivenValue)} · Nilai masuk: {formatIDR(tr.totalReceivedValue)}
+                              </p>
+                            </div>
+                            <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                              <div className="text-left sm:text-right">
+                                <div className={`text-[11px] font-extrabold ${estProfitVsModal >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                                  Est. Profit: {estProfitVsModal > 0 ? "+" : ""}{formatIDR(estProfitVsModal)}
+                                </div>
+                                <div className={`text-[10px] font-semibold ${dealProfit >= 0 ? "text-violet-700" : "text-rose-600"}`}>
+                                  Selisih Deal: {dealProfit > 0 ? "+" : ""}{formatIDR(dealProfit)}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openEditTradeModal(tr)}
+                                title="Edit trade ini"
+                                className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-600 transition"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* GRAFIK KEUANGAN (ARUS KAS & KOMPOSISI ASET) */}
@@ -3395,51 +3718,92 @@ export default function KoiCardShopApp() {
               })()}
 
               <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-                <div className="px-4 py-3 bg-slate-50 text-xs font-bold">Mutasi Transaksi ({transactions.length})</div>
+                <div className="px-4 py-3 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-slate-900">
+                      Mutasi Transaksi ({transactions.length})
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600">
+                      <Lock className="w-2.5 h-2.5" /> Read-Only
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-500">
+                    Otomatis ikut berubah saat Collection / Sold / Batch / Trade diedit
+                  </span>
+                </div>
                 {transactions.length === 0 ? (
                   <div className="p-8 text-center text-xs text-slate-500">Belum ada transaksi.</div>
                 ) : (
-                  transactions.map((t) => (
-                    <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs sm:text-sm font-bold truncate">{t.category}</p>
-                        <p className="text-[11px] text-slate-500 truncate">{t.date} · {t.desc}</p>
+                  transactions.map((t) => {
+                    const src = getTxSourceInfo(t);
+                    return (
+                      <div key={t.id} className="px-4 py-3 flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs sm:text-sm font-bold truncate">{t.category}</p>
+                            {src.locked ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (src.target === "collection") {
+                                    setTab("collection");
+                                    setPage("collection");
+                                    setColSubTab("STOCK");
+                                  } else if (src.target === "sold") {
+                                    setTab("sold");
+                                    setPage("sold");
+                                  } else if (src.target === "trade") {
+                                    setTab("collection");
+                                    setPage("collection");
+                                    setColSubTab("TRADES");
+                                  } else if (src.target === "batch") {
+                                    setShowBatchModal(true);
+                                  }
+                                }}
+                                title={`Mutasi otomatis dari ${src.label} — klik untuk ubah di sumbernya`}
+                                className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 transition shrink-0"
+                              >
+                                <Lock className="w-2.5 h-2.5" /> {src.label}
+                              </button>
+                            ) : (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 shrink-0">
+                                Manual
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">{t.date} · {t.desc}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`text-xs sm:text-sm font-bold ${t.type === "INCOME" ? "text-emerald-600" : "text-rose-600"}`}>
+                            {t.type === "INCOME" ? "+" : "-"}{formatShortIDR(t.amount)}
+                          </span>
+                          {!src.locked && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteConfirm({
+                                  type: "tx",
+                                  id: t.id,
+                                  name: t.category,
+                                  detail: `${t.date} · ${t.desc} (${formatIDR(t.amount)})`,
+                                })
+                              }
+                              title="Hapus transaksi manual"
+                              className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className={`text-xs sm:text-sm font-bold mr-1 ${t.type === "INCOME" ? "text-emerald-600" : "text-rose-600"}`}>
-                          {t.type === "INCOME" ? "+" : "-"}{formatShortIDR(t.amount)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => openEditTxModal(t)}
-                          title="Edit catatan transaksi"
-                          className="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeleteConfirm({
-                              type: "tx",
-                              id: t.id,
-                              name: t.category,
-                              detail: `${t.date} · ${t.desc} (${formatIDR(t.amount)})`,
-                            })
-                          }
-                          title="Hapus catatan transaksi"
-                          className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </main>
 
       {/* MOBILE BOTTOM NAVIGATION */}
@@ -3818,15 +4182,13 @@ export default function KoiCardShopApp() {
         );
       })()}
 
-      {/* MODAL TRANSAKSI MANUAL (TAMBAH & EDIT) */}
+      {/* MODAL TRANSAKSI MANUAL */}
       {showTxModal && (
         <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
           <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl">
             <div className="flex justify-between items-center mb-3">
-              <h2 className="text-base font-bold">
-                {editTxId ? "Edit Transaksi" : "Catat Transaksi"}
-              </h2>
-              <button onClick={() => { setShowTxModal(false); setEditTxId(null); }}>
+              <h2 className="text-base font-bold">Catat Transaksi Manual</h2>
+              <button onClick={() => setShowTxModal(false)}>
                 <X className="w-5 h-5 text-slate-400" />
               </button>
             </div>
@@ -3840,7 +4202,7 @@ export default function KoiCardShopApp() {
               <input required value={txAmt} onChange={(e) => setTxAmt(formatDots(e.target.value))} placeholder="Nominal (Rp)" className="w-full border rounded-xl px-3 py-2 font-semibold" />
               <input required value={txDesc} onChange={(e) => setTxDesc(e.target.value)} placeholder="Keterangan" className="w-full border rounded-xl px-3 py-2" />
               <button type="submit" className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl transition">
-                {editTxId ? "Simpan Perubahan" : "Simpan"}
+                Simpan
               </button>
             </form>
           </div>
