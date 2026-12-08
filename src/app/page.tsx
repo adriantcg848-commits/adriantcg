@@ -782,6 +782,7 @@ export default function KoiCardShopApp() {
     const baseBuyPrice = parseDots(fBuy);
     const targetPrice = parseDots(fTarget);
     const productKey = `${fCat}::${fName.trim().toLowerCase()}`;
+    const effectiveAvg = fBatch ? true : fAvg;
 
     if (editCardId) {
       const prevCard = cards.find((c) => c.id === editCardId);
@@ -821,7 +822,7 @@ export default function KoiCardShopApp() {
               targetPrice,
               batchId: fBatch,
               imageUrl: fImg,
-              averageCost: fAvg,
+              averageCost: effectiveAvg,
               productKey,
             }
           : c
@@ -886,7 +887,7 @@ export default function KoiCardShopApp() {
 
       const affectedBatches = [fBatch, oldBatchId].filter(Boolean);
       const affectedAvgGroups: Array<{ productKey: string; batchId: string }> = [];
-      if (fAvg || prevCard?.averageCost) {
+      if (effectiveAvg || prevCard?.averageCost || fBatch || oldBatchId) {
         affectedAvgGroups.push({ productKey, batchId: fBatch || "" });
         if (oldProductKey && (oldProductKey !== productKey || oldBatchId !== fBatch)) {
           affectedAvgGroups.push({ productKey: oldProductKey, batchId: oldBatchId || "" });
@@ -903,13 +904,13 @@ export default function KoiCardShopApp() {
         id, tcg: fTcg, cardType: fCat, condition: cond, name: fName.trim(), set: fSet.trim() || "-",
         number: fNumber.trim(), lang: detectedLang, language: detectedLang,
         quantity: qty, initialQuantity: qty, baseBuyPrice, shippingPerUnit: 0, buyPrice: baseBuyPrice,
-        targetPrice, batchId: fBatch, imageUrl: fImg, averageCost: fAvg, productKey, status: "AVAILABLE", date: TODAY,
+        targetPrice, batchId: fBatch, imageUrl: fImg, averageCost: effectiveAvg, productKey, status: "AVAILABLE", date: TODAY,
       };
       const nextCards = [newCard, ...cards];
       const nextTx = baseBuyPrice > 0
         ? [{ id: "tx_" + id, type: "EXPENSE", category: fCat === "BOX" || fCat === "PACK" ? "Restock Sealed" : "Restock Kartu", amount: baseBuyPrice * qty, date: TODAY, desc: `Beli ${fName.trim()} (${cond}) x${qty}`, referenceId: id, referenceType: "CARD_PURCHASE" }, ...transactions]
         : transactions;
-      const avgGroups = fAvg ? [{ productKey, batchId: fBatch || "" }] : [];
+      const avgGroups = effectiveAvg ? [{ productKey, batchId: fBatch || "" }] : [];
       recalcBatchAndAvg(nextCards, sales, nextTx, batches, fBatch || undefined, avgGroups);
       setShowAddModal(false);
       setTab("collection");
@@ -3954,10 +3955,16 @@ export default function KoiCardShopApp() {
                 </select>
               </div>
 
-              <label className="flex items-start gap-2 bg-blue-50 border border-blue-100 rounded-xl p-2.5 text-[11px] text-blue-900">
-                <input type="checkbox" checked={fAvg} onChange={(e) => setFAvg(e.target.checked)} className="mt-0.5" />
-                <span><b>Average Costing</b>: Rata-ratakan modal pembelian dengan nama & kategori sama dalam batch yang sama (otomatis ikut memperbarui modal & profit item yang sudah Sold di batch ini).</span>
-              </label>
+              {fBatch ? (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-900">
+                  <b>Otomatis Average & Bagi Ongkir Batch:</b> karena item ini masuk Batch PO, ongkir & modal item dengan nama dan kategori sama di batch ini otomatis dirata-ratakan (termasuk yang sudah Sold).
+                </div>
+              ) : (
+                <label className="flex items-start gap-2 bg-blue-50 border border-blue-100 rounded-xl p-2.5 text-[11px] text-blue-900">
+                  <input type="checkbox" checked={fAvg} onChange={(e) => setFAvg(e.target.checked)} className="mt-0.5" />
+                  <span><b>Average Costing</b>: Rata-ratakan modal pembelian berulang (tanpa batch) dengan nama & kategori sama.</span>
+                </label>
+              )}
 
               <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">Simpan</button>
             </form>

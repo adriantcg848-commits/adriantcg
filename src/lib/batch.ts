@@ -98,7 +98,7 @@ export function recalcBatchesAndAverages(params: {
 
     updatedCards = updatedCards.map((c) => {
       if (c.batchId !== batchId) return c;
-      if (c.averageCost && c.productKey) {
+      if (c.productKey) {
         avgGroupMap.set(`${c.productKey}|||${batchId}`, {
           productKey: c.productKey,
           batchId,
@@ -106,6 +106,7 @@ export function recalcBatchesAndAverages(params: {
       }
       return {
         ...c,
+        averageCost: true,
         shippingPerUnit: shipPerUnit,
         buyPrice: Number(c.baseBuyPrice || 0) + shipPerUnit,
       };
@@ -147,9 +148,9 @@ export function recalcBatchesAndAverages(params: {
     );
     if (same.length === 0) continue;
 
-    // Only apply average costing if at least one lot in this group has averageCost enabled
-    const hasAverageEnabled = same.some((c) => Boolean(c.averageCost));
-    if (!hasAverageEnabled) continue;
+    // Inside a Batch, Average Costing is ALWAYS automatic; outside a Batch, require averageCost enabled
+    const shouldAverage = Boolean(batchId) || same.some((c) => Boolean(c.averageCost));
+    if (!shouldAverage) continue;
 
     const totalCost = same.reduce(
       (sum, c) =>
