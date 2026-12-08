@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { detectCardLanguage } from "@/lib/card-lang";
+import { getVariantBadgeClass } from "@/lib/card-variant";
 import {
   CashDirection,
   TradeDraftReceivedInput,
@@ -56,6 +57,7 @@ interface TradeModalProps {
   onClose: () => void;
   activeCards: any[];
   initialCardId?: string | null;
+  initialReceivedCard?: Partial<TradeDraftReceivedInput> | null;
   editingTrade?: TradeRecord | null;
   today: string;
   onSubmitTrade: (payload: TradeSubmitPayload) => void;
@@ -92,6 +94,7 @@ export default function TradeModal({
   onClose,
   activeCards,
   initialCardId,
+  initialReceivedCard,
   editingTrade,
   today,
   onSubmitTrade,
@@ -109,9 +112,9 @@ export default function TradeModal({
   const [incoming, setIncoming] = useState<TradeDraftReceivedInput[]>([]);
   const [catQuery, setCatQuery] = useState("");
   const [catTcg, setCatTcg] = useState("Semua");
+  const [catLang, setCatLang] = useState<"ALL" | "EN" | "JP">("ALL");
   const [catResults, setCatResults] = useState<any[]>([]);
   const [catLoading, setCatLoading] = useState(false);
-  const [showCatSearch, setShowCatSearch] = useState(false);
   const [expandedPhotoId, setExpandedPhotoId] = useState<string | null>(null);
   const catAbortRef = useRef<AbortController | null>(null);
 
@@ -124,14 +127,15 @@ export default function TradeModal({
   useEffect(() => {
     if (!open) return;
     setOutPickerQuery("");
-    setShowOutPicker(false);
     setCatQuery("");
+    setCatTcg("Semua");
+    setCatLang("ALL");
     setCatResults([]);
-    setShowCatSearch(false);
     setExpandedPhotoId(null);
     setFormError("");
 
     if (editingTrade) {
+      setShowOutPicker(false);
       setDate(editingTrade.date || today);
       setPartner(editingTrade.partner && editingTrade.partner !== "-" ? editingTrade.partner : "");
       setNote(editingTrade.note || "");
@@ -190,19 +194,26 @@ export default function TradeModal({
             tradeValueStr: formatDots(target.targetPrice || target.buyPrice || 0),
           },
         ]);
+        setShowOutPicker(false);
       } else {
         setOutgoing([]);
+        setShowOutPicker(true);
       }
     } else {
       setOutgoing([]);
+      setShowOutPicker(true);
     }
 
-    setIncoming([createEmptyReceived()]);
-  }, [open, initialCardId, editingTrade, today]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (initialReceivedCard && initialReceivedCard.name) {
+      setIncoming([createEmptyReceived(initialReceivedCard)]);
+    } else {
+      setIncoming([createEmptyReceived()]);
+    }
+  }, [open, initialCardId, initialReceivedCard, editingTrade, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Catalog search inside modal (debounced)
+  // Catalog search inside modal (debounced, always ready)
   useEffect(() => {
-    if (!open || !showCatSearch) return;
+    if (!open) return;
     const clean = catQuery.trim();
     if (!clean) {
       setCatResults([]);
@@ -224,19 +235,26 @@ export default function TradeModal({
             ? "YUGIOH"
             : "ALL";
         const res = await fetch(
-          `/api/catalog/search?q=${encodeURIComponent(clean)}&game=${gameParam}&lang=ALL`,
+          `/api/catalog/search?q=${encodeURIComponent(clean)}&game=${gameParam}&lang=${catLang}`,
           { signal: ctrl.signal }
         );
         const data = await res.json();
-        setCatResults(Array.isArray(data.results) ? data.results.slice(0, 12) : []);
+        const rows = Array.isArray(data.results) ? data.results : [];
+        const filtered = rows.filter((c: any) => {
+          const tcgVal = c.tcg || (c.game === "onepiece" ? "One Piece" : c.game === "yugioh" ? "Yu-Gi-Oh!" : "Pokémon");
+          if (catTcg !== "Semua" && tcgVal !== catTcg) return false;
+          if (catLang !== "ALL" && detectCardLanguage(c) !== catLang) return false;
+          return true;
+        });
+        setCatResults(filtered.slice(0, 15));
       } catch (err: any) {
         if (err?.name !== "AbortError") setCatResults([]);
       } finally {
         setCatLoading(false);
       }
-    }, 350);
+    }, 320);
     return () => clearTimeout(timer);
-  }, [open, showCatSearch, catQuery, catTcg]);
+  }, [open, catQuery, catTcg, catLang]);
 
   const cardById = useMemo(() => {
     const map = new Map<string, any>();
@@ -323,9 +341,10 @@ export default function TradeModal({
     setFormError("");
   }
 
-  function addCatalogCardToIncoming(c: any) {
+  function addCatalogCardToIncoming(c: any, asSlabPsa10 = false) {
     const langTag = detectCardLanguage(c);
     const rawIdr = Number(c.rawPrice || 0);
+    const estPrice = asSlabPsa10 && rawIdr > 0 ? Math.round(rawIdr * 3.15) : rawIdr;
     const nameWithVar =
       c.variant && !String(c.name || "").toLowerCase().includes(String(c.variant).toLowerCase())
         ? `${c.name} (${c.variant})`
@@ -333,15 +352,17 @@ export default function TradeModal({
 
     const newItem = createEmptyReceived({
       tcg: c.tcg || "Pokémon",
-      cardType: "RAW",
+      cardType: asSlabPsa10 ? "SLAB" : "RAW",
+      gradeCompany: "PSA",
+      gradeValue: "10",
       name: nameWithVar,
       set: c.set || c.set_name || "",
       number: c.number || c.card_number || "",
       lang: langTag,
       imageUrl: c.imageUrl || c.image_url || "",
       quantity: 1,
-      tradeValue: rawIdr,
-      targetPrice: rawIdr,
+      tradeValue: estPrice,
+      targetPrice: estPrice,
     });
 
     setIncoming((prev) => {
@@ -351,7 +372,6 @@ export default function TradeModal({
       }
       return [...prev, newItem];
     });
-    setShowCatSearch(false);
     setCatQuery("");
     setCatResults([]);
     setFormError("");
@@ -761,80 +781,105 @@ export default function TradeModal({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setShowCatSearch((v) => !v)}
-                    className="flex items-center gap-1 bg-white hover:bg-blue-50 border border-blue-300 text-blue-700 text-[11px] font-bold px-2.5 py-1.5 rounded-xl transition"
-                  >
-                    <Search className="w-3.5 h-3.5" /> Katalog
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setIncoming((prev) => [...prev, createEmptyReceived()])}
                     className="flex items-center gap-1 bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-700 text-[11px] font-bold px-2.5 py-1.5 rounded-xl transition"
                   >
-                    <Plus className="w-3.5 h-3.5" /> Manual
+                    <Plus className="w-3.5 h-3.5" /> Tambah Manual
                   </button>
                 </div>
               </div>
 
-              {/* Catalog Search Box */}
-              {showCatSearch && (
-                <div className="bg-white border border-blue-200 rounded-xl p-2.5 space-y-2 shadow-sm">
-                  <div className="flex gap-1.5">
-                    <div className="relative flex-1">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                      <input
-                        value={catQuery}
-                        onChange={(e) => setCatQuery(e.target.value)}
-                        placeholder="Cari kartu katalog EN/JP (misal: Charizard 199)..."
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-2.5 py-1.5 text-xs outline-none focus:bg-white focus:border-blue-500"
-                        autoFocus
-                      />
-                    </div>
-                    <select
-                      value={catTcg}
-                      onChange={(e) => setCatTcg(e.target.value)}
-                      className="border border-slate-200 rounded-lg px-2 py-1.5 text-[11px] font-semibold bg-white"
+              {/* Always-Visible Catalog Search Box */}
+              <div className="bg-white border border-blue-200 rounded-xl p-2.5 space-y-2 shadow-xs">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-blue-500 absolute left-2.5 top-2.5" />
+                  <input
+                    value={catQuery}
+                    onChange={(e) => setCatQuery(e.target.value)}
+                    placeholder="Cari kartu katalog EN/JP (nama / nomor: Charizard, 199/165, OP05-119)..."
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-7 py-1.5 text-xs outline-none focus:bg-white focus:border-blue-500"
+                  />
+                  {catQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatQuery("");
+                        setCatResults([]);
+                      }}
+                      className="absolute right-2 top-1.5 w-5 h-5 rounded-full bg-slate-200 hover:bg-slate-300 flex items-center justify-center"
                     >
-                      <option value="Semua">Semua</option>
-                      <option value="Pokémon">Pokémon</option>
-                      <option value="One Piece">One Piece</option>
-                      <option value="Yu-Gi-Oh!">Yu-Gi-Oh!</option>
-                    </select>
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={catTcg}
+                    onChange={(e) => setCatTcg(e.target.value)}
+                    className="border border-slate-200 rounded-lg px-2 py-1 text-[10px] font-bold bg-slate-50 text-slate-700"
+                  >
+                    <option value="Semua">Semua TCG</option>
+                    <option value="Pokémon">Pokémon</option>
+                    <option value="One Piece">One Piece</option>
+                    <option value="Yu-Gi-Oh!">Yu-Gi-Oh!</option>
+                  </select>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        { id: "ALL", label: "EN & JP" },
+                        { id: "EN", label: "EN" },
+                        { id: "JP", label: "JP" },
+                      ] as const
+                    ).map((lg) => (
+                      <button
+                        key={lg.id}
+                        type="button"
+                        onClick={() => setCatLang(lg.id)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                          catLang === lg.id
+                            ? "bg-blue-600 text-white border-blue-600"
+                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        {lg.label}
+                      </button>
+                    ))}
                   </div>
-                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                </div>
+
+                {(catLoading || catQuery.trim().length > 0) && (
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border-t border-slate-100 pt-1">
                     {catLoading ? (
                       <div className="py-4 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-                        <span>Mencari katalog...</span>
+                        <span>Mencari katalog EN & JP...</span>
                       </div>
                     ) : catResults.length === 0 ? (
                       <div className="py-3 text-center text-[11px] text-slate-400">
-                        {catQuery.trim()
-                          ? "Tidak ditemukan. Bisa tambah manual saja."
-                          : "Ketik nama / nomor kartu untuk mencari otomatis."}
+                        Tidak ditemukan di katalog. Kamu bisa langsung isi manual di bawah.
                       </div>
                     ) : (
                       catResults.map((c) => {
                         const img = c.imageUrl || c.image_url || "";
                         const langTag = detectCardLanguage(c);
+                        const numLabel = c.number || c.card_number || "";
                         return (
-                          <button
+                          <div
                             key={c.id}
-                            type="button"
-                            onClick={() => addCatalogCardToIncoming(c)}
-                            className="w-full py-2 px-1.5 flex items-center gap-2.5 text-left hover:bg-blue-50/50 rounded-lg transition"
+                            className="py-2 px-1 flex items-center gap-2 hover:bg-blue-50/40 rounded-lg transition"
                           >
                             <div className="w-8 h-11 rounded bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center text-[8px] font-bold text-slate-400">
                               {img ? (
-                                <img src={img} alt={c.name} className="w-full h-full object-cover" />
+                                <img src={img} alt={c.name} loading="lazy" className="w-full h-full object-cover" />
                               ) : (
                                 c.tcg || "TCG"
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1 flex-wrap">
                                 <span
-                                  className={`text-[9px] font-extrabold px-1 rounded ${
+                                  className={`text-[9px] font-extrabold px-1 rounded shrink-0 ${
                                     langTag === "JP"
                                       ? "bg-rose-100 text-rose-700"
                                       : "bg-blue-50 text-blue-700"
@@ -842,25 +887,47 @@ export default function TradeModal({
                                 >
                                   {langTag}
                                 </span>
-                                <p className="text-xs font-bold text-slate-900 truncate">
-                                  {c.name} {c.number || c.card_number ? `#${c.number || c.card_number}` : ""}
+                                {c.variant && (
+                                  <span
+                                    className={`text-[8px] font-extrabold px-1 rounded border shrink-0 ${getVariantBadgeClass(
+                                      c.variant
+                                    )}`}
+                                  >
+                                    {c.variant}
+                                  </span>
+                                )}
+                                <p className="text-[11px] font-bold text-slate-900 truncate">
+                                  {c.name} {numLabel ? `#${numLabel}` : ""}
                                 </p>
                               </div>
                               <p className="text-[10px] text-slate-500 truncate">
                                 {c.tcg} · {c.set || c.set_name || "-"}
-                                {c.rawPrice > 0 ? ` · Est. ${formatIDR(c.rawPrice)}` : ""}
+                                {c.rawPrice > 0 ? ` · RAW ${formatIDR(c.rawPrice)}` : ""}
                               </p>
                             </div>
-                            <span className="text-[10px] font-bold text-emerald-700 shrink-0">
-                              + Masuk
-                            </span>
-                          </button>
+                            <div className="flex flex-col gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => addCatalogCardToIncoming(c, false)}
+                                className="text-[10px] font-extrabold px-2 py-1 rounded-md bg-emerald-100 hover:bg-emerald-200 text-emerald-800 transition"
+                              >
+                                + RAW
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addCatalogCardToIncoming(c, true)}
+                                className="text-[10px] font-extrabold px-2 py-1 rounded-md bg-blue-100 hover:bg-blue-200 text-blue-800 transition"
+                              >
+                                + PSA 10
+                              </button>
+                            </div>
+                          </div>
                         );
                       })
                     )}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Incoming Items List */}
               <div className="space-y-2.5">

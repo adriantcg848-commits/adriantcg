@@ -13,6 +13,7 @@ import {
   getVariantBadgeClass,
 } from "@/lib/card-variant";
 import {
+  TradeDraftReceivedInput,
   TradeRecord,
   TradeSubmitPayload,
   applyTradeToVault,
@@ -246,6 +247,7 @@ export default function KoiCardShopApp() {
   const [colCat, setColCat] = useState("ALL");
   const [showTradeModal, setShowTradeModal] = useState(false);
   const [tradeInitialCardId, setTradeInitialCardId] = useState<string | null>(null);
+  const [tradeInitialReceived, setTradeInitialReceived] = useState<Partial<TradeDraftReceivedInput> | null>(null);
   const [editingTrade, setEditingTrade] = useState<TradeRecord | null>(null);
 
   // Modals
@@ -940,7 +942,45 @@ export default function KoiCardShopApp() {
       return;
     }
     setEditingTrade(null);
+    setTradeInitialReceived(null);
     setTradeInitialCardId(cardId);
+    setShowTradeModal(true);
+  }
+
+  function openTradeWithSearchedCard(card: any, grade = "RAW", variant = "") {
+    if (activeCards.length === 0) {
+      notify("Collection aktif masih kosong. Tambah kartu dulu untuk ditukar.");
+      return;
+    }
+    const rawName = String(card?.name || "");
+    const nameWithVar =
+      variant && !rawName.toLowerCase().includes(variant.toLowerCase())
+        ? `${rawName} (${variant})`
+        : rawName;
+    const isSlab = grade !== "RAW";
+    const gradeParts = String(grade || "").trim().split(/\s+/);
+    const gradeCompany = isSlab && GRADING_COMPANIES.includes(gradeParts[0]) ? gradeParts[0] : "PSA";
+    const gradeValue = isSlab ? gradeParts.slice(1).join(" ") || "10" : "10";
+    const suggestedPrice =
+      soldMarketPrice || activeMarketPrice ||
+      (card?.rawPrice ? getPriceForGrade(card.rawPrice, grade) : 0);
+
+    setEditingTrade(null);
+    setTradeInitialCardId(null);
+    setTradeInitialReceived({
+      tcg: card?.tcg || "Pokémon",
+      cardType: isSlab ? "SLAB" : "RAW",
+      gradeCompany,
+      gradeValue,
+      name: nameWithVar,
+      set: card?.set || card?.set_name || "",
+      number: card?.number || card?.card_number || "",
+      lang: detectCardLanguage(card),
+      imageUrl: card?.imageUrl || card?.image_url || "",
+      quantity: 1,
+      tradeValue: suggestedPrice,
+      targetPrice: suggestedPrice,
+    });
     setShowTradeModal(true);
   }
 
@@ -964,6 +1004,7 @@ export default function KoiCardShopApp() {
     }
     setEditingTrade(tr);
     setTradeInitialCardId(null);
+    setTradeInitialReceived(null);
     setShowTradeModal(true);
   }
 
@@ -1005,6 +1046,7 @@ export default function KoiCardShopApp() {
     setTrades(nextTrades);
     setShowTradeModal(false);
     setTradeInitialCardId(null);
+    setTradeInitialReceived(null);
     setTab("collection");
     setPage("collection");
     notify("Trade tercatat di Collection, List Sold & Keuangan!");
@@ -2131,12 +2173,20 @@ export default function KoiCardShopApp() {
                 {detailCard.name}{detailVariant ? ` (${detailVariant})` : ""}
               </span>
               {detailOrigin === "search" ? (
-                <button
-                  onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-full transition"
-                >
-                  + Collection
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => openTradeWithSearchedCard(detailCard, detailGrade, detailVariant)}
+                    className="bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-bold px-3 py-1.5 rounded-full flex items-center gap-1 transition"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" /> Trade
+                  </button>
+                  <button
+                    onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-full transition"
+                  >
+                    + Collection
+                  </button>
+                </div>
               ) : (
                 <div className="flex items-center gap-1.5 shrink-0">
                   {activeCards.some((ac) => ac.id === detailCard.id) && (
@@ -2212,12 +2262,20 @@ export default function KoiCardShopApp() {
                             {colItem?.set || detailCard.set || detailCard.set_name || "-"} {(colItem?.number || detailCard.number || detailCard.card_number) ? `· #${colItem?.number || detailCard.number || detailCard.card_number}` : ""}
                           </p>
                           {detailOrigin === "search" && (
-                            <button
-                              onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
-                              className="w-full bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold py-2.5 rounded-xl mt-2 transition"
-                            >
-                              + Tambah ke Collection ({detailGrade}{detailVariant ? ` · ${detailVariant}` : ""})
-                            </button>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2">
+                              <button
+                                onClick={() => openAddModal(null, { ...detailCard, variant: detailVariant }, detailGrade, true)}
+                                className="w-full bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition"
+                              >
+                                + Collection ({detailGrade}{detailVariant ? ` · ${detailVariant}` : ""})
+                              </button>
+                              <button
+                                onClick={() => openTradeWithSearchedCard(detailCard, detailGrade, detailVariant)}
+                                className="w-full bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition"
+                              >
+                                <ArrowLeftRight className="w-3.5 h-3.5" /> Ambil via Trade
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>
@@ -4342,10 +4400,12 @@ export default function KoiCardShopApp() {
         onClose={() => {
           setShowTradeModal(false);
           setTradeInitialCardId(null);
+          setTradeInitialReceived(null);
           setEditingTrade(null);
         }}
         activeCards={tradeModalActiveCards}
         initialCardId={tradeInitialCardId}
+        initialReceivedCard={tradeInitialReceived}
         editingTrade={editingTrade}
         today={TODAY}
         onSubmitTrade={handleConfirmTrade}
