@@ -141,16 +141,13 @@ export function recalcBatchesAndAverages(params: {
     }
   }
 
-  // 2. Recalculate Average Costing per (productKey + batchId) group across ALL cards & Sold items in that group
+  // 2. Recalculate Average Costing per (productKey + batchId) group ONLY for items inside a Batch
   for (const { productKey, batchId } of avgGroupMap.values()) {
+    if (!batchId) continue;
     const same = updatedCards.filter(
       (c) => c.productKey === productKey && (c.batchId || "") === batchId
     );
     if (same.length === 0) continue;
-
-    // Inside a Batch, Average Costing is ALWAYS automatic; outside a Batch, require averageCost enabled
-    const shouldAverage = Boolean(batchId) || same.some((c) => Boolean(c.averageCost));
-    if (!shouldAverage) continue;
 
     const totalCost = same.reduce(
       (sum, c) =>

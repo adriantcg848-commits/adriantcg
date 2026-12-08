@@ -265,7 +265,6 @@ export default function KoiCardShopApp() {
   const [fTarget, setFTarget] = useState("");
   const [fBatch, setFBatch] = useState("");
   const [fImg, setFImg] = useState("");
-  const [fAvg, setFAvg] = useState(false);
 
   const [sellTarget, setSellTarget] = useState<any>(null);
   const [editSaleId, setEditSaleId] = useState<string | null>(null);
@@ -744,7 +743,6 @@ export default function KoiCardShopApp() {
     setFTarget(ex ? formatDots(ex.targetPrice) : suggestedPrice ? formatDots(suggestedPrice) : "");
     setFBatch(ex?.batchId || "");
     setFImg(pf.imageUrl || pf.image_url || "");
-    setFAvg(ex ? Boolean(ex.averageCost) : type === "BOX" || type === "PACK");
     setShowAddModal(true);
   }
 
@@ -782,7 +780,7 @@ export default function KoiCardShopApp() {
     const baseBuyPrice = parseDots(fBuy);
     const targetPrice = parseDots(fTarget);
     const productKey = `${fCat}::${fName.trim().toLowerCase()}`;
-    const effectiveAvg = fBatch ? true : fAvg;
+    const effectiveAvg = Boolean(fBatch);
 
     if (editCardId) {
       const prevCard = cards.find((c) => c.id === editCardId);
@@ -3863,7 +3861,7 @@ export default function KoiCardShopApp() {
                 </div>
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-500 mb-1">Kategori *</label>
-                  <select value={fCat} onChange={(e) => { setFCat(e.target.value); setFAvg(e.target.value === "BOX" || e.target.value === "PACK"); }} className="w-full border rounded-xl px-2.5 py-2 font-semibold bg-white">
+                  <select value={fCat} onChange={(e) => setFCat(e.target.value)} className="w-full border rounded-xl px-2.5 py-2 font-semibold bg-white">
                     <option value="RAW">Kartu RAW</option>
                     <option value="SLAB">Kartu SLAB</option>
                     <option value="BOX">Booster Box</option>
@@ -3955,15 +3953,10 @@ export default function KoiCardShopApp() {
                 </select>
               </div>
 
-              {fBatch ? (
+              {fBatch && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-900">
-                  <b>Otomatis Average & Bagi Ongkir Batch:</b> karena item ini masuk Batch PO, ongkir & modal item dengan nama dan kategori sama di batch ini otomatis dirata-ratakan (termasuk yang sudah Sold).
+                  <b>Otomatis Average & Bagi Ongkir Batch:</b> ongkir & modal item dengan nama dan kategori sama di batch ini otomatis dirata-ratakan (termasuk yang sudah Sold).
                 </div>
-              ) : (
-                <label className="flex items-start gap-2 bg-blue-50 border border-blue-100 rounded-xl p-2.5 text-[11px] text-blue-900">
-                  <input type="checkbox" checked={fAvg} onChange={(e) => setFAvg(e.target.checked)} className="mt-0.5" />
-                  <span><b>Average Costing</b>: Rata-ratakan modal pembelian berulang (tanpa batch) dengan nama & kategori sama.</span>
-                </label>
               )}
 
               <button type="submit" className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition">Simpan</button>
