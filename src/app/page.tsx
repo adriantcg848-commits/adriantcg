@@ -17,6 +17,7 @@ import {
   TradeSubmitPayload,
   applyTradeToVault,
   undoTradeInVault,
+  updateTradeInVault,
 } from "@/lib/trade";
 import TradeModal from "@/components/TradeModal";
 import TradeHistoryView from "@/components/TradeHistoryView";
@@ -220,7 +221,7 @@ export default function KoiCardShopApp() {
   const [marketRefreshTick, setMarketRefreshTick] = useState(0);
   const [zoomedImg, setZoomedImg] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<{
-    type: "card" | "sale" | "tx" | "trade";
+    type: "card" | "sale" | "tx" | "trade" | "batch";
     id: string;
     name: string;
     detail?: string;
@@ -237,6 +238,7 @@ export default function KoiCardShopApp() {
   const [colCat, setColCat] = useState("ALL");
   const [showTradeModal, setShowTradeModal] = useState(false);
   const [tradeInitialCardId, setTradeInitialCardId] = useState<string | null>(null);
+  const [editingTrade, setEditingTrade] = useState<TradeRecord | null>(null);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
@@ -258,16 +260,21 @@ export default function KoiCardShopApp() {
   const [fAvg, setFAvg] = useState(false);
 
   const [sellTarget, setSellTarget] = useState<any>(null);
+  const [editSaleId, setEditSaleId] = useState<string | null>(null);
   const [sDate, setSDate] = useState(TODAY);
   const [sQty, setSQty] = useState("1");
   const [sPrice, setSPrice] = useState("");
+  const [sBuy, setSBuy] = useState("");
 
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [bName, setBName] = useState("");
   const [bShip, setBShip] = useState("");
+  const [bDate, setBDate] = useState(TODAY);
+  const [bCardIds, setBCardIds] = useState<string[]>([]);
   const [editBatchId, setEditBatchId] = useState("");
 
   const [showTxModal, setShowTxModal] = useState(false);
+  const [editTxId, setEditTxId] = useState<string | null>(null);
   const [txType, setTxType] = useState<"EXPENSE" | "INCOME">("EXPENSE");
   const [txCat, setTxCat] = useState("");
   const [txAmt, setTxAmt] = useState("");
@@ -836,11 +843,58 @@ export default function KoiCardShopApp() {
       notify("Collection aktif masih kosong. Tambah kartu dulu sebelum trade.");
       return;
     }
+    setEditingTrade(null);
     setTradeInitialCardId(cardId);
     setShowTradeModal(true);
   }
 
+  function openEditTradeModal(tr: TradeRecord) {
+    const createdIds = new Set((tr.receivedItems || []).map((r) => r.createdCardId));
+    const soldConflict = sales.find((s) => s.cardId && createdIds.has(s.cardId));
+    if (soldConflict) {
+      notify(
+        `Kartu "${soldConflict.cardName}" hasil trade ini sudah terjual. Hapus data Sold dulu untuk mengedit trade.`
+      );
+      return;
+    }
+    const chainedTrade = trades.find(
+      (other) => other.id !== tr.id && other.givenItems.some((g) => createdIds.has(g.cardId))
+    );
+    if (chainedTrade) {
+      notify(
+        "Salah satu kartu hasil trade ini sudah dipakai di trade lain. Edit/hapus trade terbaru dulu."
+      );
+      return;
+    }
+    setEditingTrade(tr);
+    setTradeInitialCardId(null);
+    setShowTradeModal(true);
+  }
+
   function handleConfirmTrade(payload: TradeSubmitPayload) {
+    if (editingTrade) {
+      const updated = updateTradeInVault(
+        editingTrade.id,
+        cards,
+        sales,
+        transactions,
+        trades,
+        payload
+      );
+      if ("error" in updated) {
+        notify(updated.error);
+        return;
+      }
+      setCards(updated.nextCards);
+      setTransactions(updated.nextTx);
+      setTrades(updated.nextTrades);
+      setShowTradeModal(false);
+      setEditingTrade(null);
+      setTradeInitialCardId(null);
+      notify("Data trade, stok & keuangan diperbarui!");
+      return;
+    }
+
     const { nextCards, nextTx, nextTrades } = applyTradeToVault(
       cards,
       transactions,
@@ -869,11 +923,69 @@ export default function KoiCardShopApp() {
     notify("Trade dibatalkan & stok dikembalikan ke Collection!");
   }
 
+  function openEditSaleModal(sale: any) {
+    setEditSaleId(sale.id);
+    setSellTarget(sale);
+    setSDate(sale.date || TODAY);
+    setSQty(String(sale.quantity || 1));
+    setSPrice(formatDots(sale.soldPrice));
+    setSBuy(formatDots(sale.buyPrice));
+  }
+
   function handleConfirmSell(e: React.FormEvent) {
     e.preventDefault();
     if (!sellTarget) return;
-    const qty = Math.min(sellTarget.quantity, Math.max(1, Number(sQty || 1)));
     const soldPrice = parseDots(sPrice);
+
+    if (editSaleId) {
+      const oldSale = sales.find((s) => s.id === editSaleId);
+      if (!oldSale) {
+        setSellTarget(null);
+        setEditSaleId(null);
+        return;
+      }
+      const parentCard = oldSale.cardId ? cards.find((c) => c.id === oldSale.cardId) : null;
+      const maxEditableQty = parentCard
+        ? Number(parentCard.quantity || 0) + Number(oldSale.quantity || 1)
+        : 9999;
+      const qty = Math.min(maxEditableQty, Math.max(1, Number(sQty || 1)));
+      const qtyDiff = qty - Number(oldSale.quantity || 1);
+      const buyPrice = parseDots(sBuy);
+
+      const nextSales = sales.map((s) =>
+        s.id === editSaleId
+          ? { ...s, date: sDate || TODAY, quantity: qty, soldPrice, buyPrice }
+          : s
+      );
+      const nextCards = parentCard
+        ? cards.map((c) => {
+            if (c.id !== parentCard.id) return c;
+            const remain = Math.max(0, Number(c.quantity || 0) - qtyDiff);
+            return { ...c, quantity: remain, status: remain <= 0 ? "SOLD" : "AVAILABLE" };
+          })
+        : cards;
+      const nextTx = transactions.map((t) =>
+        (t.referenceId === editSaleId && t.referenceType === "CARD_SALE") ||
+        t.id === "tx_" + editSaleId
+          ? {
+              ...t,
+              amount: soldPrice * qty,
+              date: sDate || TODAY,
+              desc: `Terjual ${oldSale.cardName} x${qty}`,
+            }
+          : t
+      );
+
+      setCards(nextCards);
+      setSales(nextSales);
+      setTransactions(nextTx);
+      setSellTarget(null);
+      setEditSaleId(null);
+      notify("Data penjualan & keuangan diperbarui!");
+      return;
+    }
+
+    const qty = Math.min(sellTarget.quantity, Math.max(1, Number(sQty || 1)));
     const saleId = "s_" + Date.now();
 
     const newSale = {
@@ -892,6 +1004,7 @@ export default function KoiCardShopApp() {
     setSales([newSale, ...sales]);
     setTransactions(nextTx);
     setSellTarget(null);
+    setEditSaleId(null);
     setTab("sold");
     setPage("sold");
     notify("Penjualan tercatat di List Sold & Keuangan!");
@@ -932,28 +1045,233 @@ export default function KoiCardShopApp() {
     notify("Data Sold & catatan modal terkait dihapus.");
   }
 
+  function openAddTxModal() {
+    setEditTxId(null);
+    setTxDate(TODAY);
+    setTxType("EXPENSE");
+    setTxCat("");
+    setTxAmt("");
+    setTxDesc("");
+    setShowTxModal(true);
+  }
+
+  function openEditTxModal(t: any) {
+    setEditTxId(t.id);
+    setTxDate(t.date || TODAY);
+    setTxType(t.type === "INCOME" ? "INCOME" : "EXPENSE");
+    setTxCat(t.category || "");
+    setTxAmt(formatDots(t.amount));
+    setTxDesc(t.desc || "");
+    setShowTxModal(true);
+  }
+
+  function handleSaveTransaction(e: React.FormEvent) {
+    e.preventDefault();
+    const amount = parseDots(txAmt);
+    if (editTxId) {
+      setTransactions(
+        transactions.map((t) =>
+          t.id === editTxId
+            ? { ...t, type: txType, category: txCat.trim(), amount, date: txDate || TODAY, desc: txDesc.trim() }
+            : t
+        )
+      );
+      setShowTxModal(false);
+      setEditTxId(null);
+      notify("Catatan transaksi diperbarui!");
+    } else {
+      setTransactions([
+        {
+          id: "tx_" + Date.now(),
+          type: txType,
+          category: txCat.trim(),
+          amount,
+          date: txDate || TODAY,
+          desc: txDesc.trim(),
+        },
+        ...transactions,
+      ]);
+      setShowTxModal(false);
+      notify("Transaksi dicatat!");
+    }
+  }
+
   function handleDeleteTransaction(txId: string) {
     setTransactions(transactions.filter((t) => t.id !== txId));
     notify("Catatan transaksi dihapus.");
   }
 
+  function resetBatchForm() {
+    setEditBatchId("");
+    setBName("");
+    setBShip("");
+    setBDate(TODAY);
+    setBCardIds([]);
+  }
+
   function handleSaveBatch(e: React.FormEvent) {
     e.preventDefault();
     const ship = parseDots(bShip);
+    const batchDate = bDate || TODAY;
     let nextBatches = [...batches];
     let targetId = editBatchId;
     if (editBatchId) {
-      nextBatches = nextBatches.map((b) => (b.id === editBatchId ? { ...b, name: bName.trim(), shippingCost: ship } : b));
+      nextBatches = nextBatches.map((b) =>
+        b.id === editBatchId
+          ? { ...b, name: bName.trim(), shippingCost: ship, date: batchDate }
+          : b
+      );
     } else {
       targetId = "b_" + Date.now();
-      nextBatches.unshift({ id: targetId, name: bName.trim(), shippingCost: ship, date: TODAY });
+      nextBatches.unshift({ id: targetId, name: bName.trim(), shippingCost: ship, date: batchDate });
     }
+
+    const selectedSet = new Set(bCardIds);
+    const affectedOldBatchIds = new Set<string>();
+    const affectedAvgKeys = new Set<string>();
+
+    let nextCards = cards.map((c) => {
+      const wasInTarget = c.batchId === targetId;
+      const nowInTarget = selectedSet.has(c.id);
+      if (nowInTarget && !wasInTarget) {
+        if (c.batchId) affectedOldBatchIds.add(c.batchId);
+        if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+        return { ...c, batchId: targetId };
+      }
+      if (!nowInTarget && wasInTarget) {
+        if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+        return { ...c, batchId: "", shippingPerUnit: 0, buyPrice: Number(c.baseBuyPrice || 0) };
+      }
+      if (nowInTarget && c.averageCost && c.productKey) {
+        affectedAvgKeys.add(c.productKey);
+      }
+      return c;
+    });
+
+    let nextSales = [...sales];
+    let nextTx = [...transactions];
+
+    // Recalculate shipping split for the target batch AND any old batch whose card moved here
+    const batchIdsToRecalc = [targetId, ...Array.from(affectedOldBatchIds)];
+    for (const bid of batchIdsToRecalc) {
+      const batch = nextBatches.find((b) => b.id === bid);
+      if (!batch) continue;
+      const bCards = nextCards.filter((c) => c.batchId === bid);
+      const totalUnits = bCards.reduce((s, c) => s + Math.max(1, Number(c.initialQuantity || 1)), 0);
+      const shipPerUnit = totalUnits > 0 ? Math.round(Number(batch.shippingCost || 0) / totalUnits) : 0;
+      nextCards = nextCards.map((c) =>
+        c.batchId === bid
+          ? { ...c, shippingPerUnit: shipPerUnit, buyPrice: Number(c.baseBuyPrice || 0) + shipPerUnit }
+          : c
+      );
+      nextSales = nextSales.map((s) => {
+        const parent = nextCards.find((c) => c.id === s.cardId);
+        return parent ? { ...s, batchId: parent.batchId, buyPrice: parent.buyPrice } : s;
+      });
+      nextTx = nextTx.filter((t) => !(t.referenceId === bid && t.referenceType === "BATCH_SHIPPING"));
+      if (Number(batch.shippingCost || 0) > 0) {
+        nextTx.unshift({
+          id: "tx_b_" + bid,
+          type: "EXPENSE",
+          category: "Ongkir Luar Negeri / Batch",
+          amount: Number(batch.shippingCost),
+          date: batch.date || TODAY,
+          desc: `Ongkir Batch: ${batch.name}`,
+          referenceId: bid,
+          referenceType: "BATCH_SHIPPING",
+        });
+      }
+    }
+
+    // Recompute average costing for affected product keys
+    for (const key of affectedAvgKeys) {
+      const same = nextCards.filter((c) => c.productKey === key);
+      if (same.length > 0) {
+        const totalCost = same.reduce(
+          (sum, c) =>
+            sum +
+            (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) *
+              Math.max(1, c.initialQuantity || 1),
+          0
+        );
+        const totalUnits = same.reduce((sum, c) => sum + Math.max(1, c.initialQuantity || 1), 0);
+        const avg = Math.round(totalCost / Math.max(1, totalUnits));
+        nextCards = nextCards.map((c) => (c.productKey === key ? { ...c, buyPrice: avg } : c));
+        nextSales = nextSales.map((s) => (s.productKey === key ? { ...s, buyPrice: avg } : s));
+      }
+    }
+
     setBatches(nextBatches);
-    recalcBatchAndAvg(cards, sales, transactions, nextBatches, targetId);
-    setBName("");
-    setBShip("");
-    setEditBatchId("");
-    notify("Ongkir batch otomatis dibagi rata!");
+    setCards(nextCards);
+    setSales(nextSales);
+    setTransactions(nextTx);
+    resetBatchForm();
+    notify(editBatchId ? "Batch & ongkir diperbarui!" : "Ongkir batch otomatis dibagi rata!");
+  }
+
+  function handleDeleteBatch(batchId: string) {
+    const nextBatches = batches.filter((b) => b.id !== batchId);
+
+    const affectedAvgKeys = new Set<string>();
+    let nextCards = cards.map((c) => {
+      if (c.batchId !== batchId) return c;
+      if (c.averageCost && c.productKey) affectedAvgKeys.add(c.productKey);
+      return {
+        ...c,
+        batchId: "",
+        shippingPerUnit: 0,
+        buyPrice: Number(c.baseBuyPrice || 0),
+      };
+    });
+
+    let nextSales = sales.map((s) => {
+      const parent = nextCards.find((c) => c.id === s.cardId);
+      if (s.batchId === batchId || (parent && cards.find((oc) => oc.id === s.cardId)?.batchId === batchId)) {
+        return {
+          ...s,
+          batchId: s.batchId === batchId ? "" : s.batchId,
+          buyPrice: parent ? parent.buyPrice : s.buyPrice,
+        };
+      }
+      return s;
+    });
+
+    // Recalculate average costing for any productKey affected by removing this batch's shipping
+    for (const key of affectedAvgKeys) {
+      const same = nextCards.filter((c) => c.productKey === key);
+      if (same.length > 0) {
+        const totalCost = same.reduce(
+          (sum, c) =>
+            sum +
+            (Number(c.baseBuyPrice || 0) + Number(c.shippingPerUnit || 0)) *
+              Math.max(1, c.initialQuantity || 1),
+          0
+        );
+        const totalUnits = same.reduce((sum, c) => sum + Math.max(1, c.initialQuantity || 1), 0);
+        const avg = Math.round(totalCost / Math.max(1, totalUnits));
+        nextCards = nextCards.map((c) => (c.productKey === key ? { ...c, buyPrice: avg } : c));
+        nextSales = nextSales.map((s) => (s.productKey === key ? { ...s, buyPrice: avg } : s));
+      }
+    }
+
+    const nextTx = transactions.filter(
+      (t) =>
+        !(t.referenceId === batchId && t.referenceType === "BATCH_SHIPPING") &&
+        t.id !== "tx_b_" + batchId
+    );
+
+    if (editBatchId === batchId) {
+      resetBatchForm();
+    }
+    if (fBatch === batchId) {
+      setFBatch("");
+    }
+
+    setBatches(nextBatches);
+    setCards(nextCards);
+    setSales(nextSales);
+    setTransactions(nextTx);
+    notify("Batch & catatan ongkirnya dihapus.");
   }
 
   async function exportExcel(type: "sold" | "finance", rows: any[]) {
@@ -972,6 +1290,49 @@ export default function KoiCardShopApp() {
   }
 
   const activeCards = cards.filter((c) => c.status === "AVAILABLE" && c.quantity > 0);
+
+  // When editing an existing trade, restore its outgoing cards' quantities and exclude its created incoming cards
+  const tradeModalActiveCards = (() => {
+    if (!editingTrade) return activeCards;
+    const createdIds = new Set((editingTrade.receivedItems || []).map((r) => r.createdCardId));
+    const givenById = new Map<string, { qty: number; item: any }>();
+    for (const g of editingTrade.givenItems || []) {
+      const prev = givenById.get(g.cardId);
+      givenById.set(g.cardId, { qty: (prev?.qty || 0) + Number(g.quantity || 1), item: g });
+    }
+    const foundIds = new Set<string>();
+    const restored: any[] = [];
+    for (const c of cards) {
+      if (createdIds.has(c.id)) continue;
+      const gEntry = givenById.get(c.id);
+      const qty = Number(c.quantity || 0) + (gEntry ? gEntry.qty : 0);
+      if (gEntry) foundIds.add(c.id);
+      if (qty > 0 && (c.status === "AVAILABLE" || gEntry)) {
+        restored.push({ ...c, quantity: qty, status: "AVAILABLE" });
+      }
+    }
+    for (const [cardId, gEntry] of givenById.entries()) {
+      if (!foundIds.has(cardId)) {
+        const g = gEntry.item;
+        restored.unshift({
+          id: cardId,
+          tcg: g.tcg,
+          cardType: g.cardType,
+          condition: g.condition,
+          name: g.cardName,
+          set: g.set || "-",
+          imageUrl: g.imageUrl || "",
+          quantity: gEntry.qty,
+          buyPrice: g.buyPrice,
+          targetPrice: g.tradeValue,
+          batchId: g.batchId || "",
+          productKey: g.productKey || "",
+          status: "AVAILABLE",
+        });
+      }
+    }
+    return restored;
+  })();
   const filteredCol = activeCards.filter((c) => {
     const okTcg = colTcg === "Semua TCG" || c.tcg === colTcg;
     const okCat = colCat === "ALL" || c.cardType === colCat;
@@ -2481,6 +2842,7 @@ export default function KoiCardShopApp() {
                 <TradeHistoryView
                   trades={trades}
                   onStartNewTrade={() => openTradeModal(null)}
+                  onRequestEditTrade={openEditTradeModal}
                   onRequestUndoTrade={(tr) =>
                     setDeleteConfirm({
                       type: "trade",
@@ -2536,9 +2898,11 @@ export default function KoiCardShopApp() {
                         <div className="flex gap-1">
                           <button
                             onClick={() => {
+                              setEditSaleId(null);
                               setSellTarget(c);
                               setSQty("1");
                               setSPrice(formatDots(c.targetPrice));
+                              setSBuy(formatDots(c.buyPrice));
                               setSDate(TODAY);
                             }}
                             className="flex-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold px-2.5 py-1.5 rounded-lg transition"
@@ -2630,19 +2994,31 @@ export default function KoiCardShopApp() {
                             Profit: <b className={p >= 0 ? "text-emerald-600" : "text-rose-600"}>{formatIDR(p)}</b>
                           </p>
                         </div>
-                        <button
-                          onClick={() =>
-                            setDeleteConfirm({
-                              type: "sale",
-                              id: s.id,
-                              name: `${s.cardName} (x${s.quantity})`,
-                              detail: `${s.condition} · Sold ${formatIDR(s.soldPrice * s.quantity)}`,
-                            })
-                          }
-                          className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-2 rounded-lg transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex flex-col gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditSaleModal(s)}
+                            title="Edit data terjual"
+                            className="bg-blue-50 hover:bg-blue-100 text-blue-600 p-2 rounded-lg transition"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                type: "sale",
+                                id: s.id,
+                                name: `${s.cardName} (x${s.quantity})`,
+                                detail: `${s.condition} · Sold ${formatIDR(s.soldPrice * s.quantity)}`,
+                              })
+                            }
+                            title="Hapus data terjual"
+                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-2 rounded-lg transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -2672,7 +3048,7 @@ export default function KoiCardShopApp() {
                 >
                   <Download className="w-4 h-4" /> Excel
                 </button>
-                <button onClick={() => setShowTxModal(true)} className="bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl">
+                <button onClick={openAddTxModal} className="bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-xl">
                   + Catat
                 </button>
               </div>
@@ -2896,10 +3272,18 @@ export default function KoiCardShopApp() {
                         <p className="text-xs sm:text-sm font-bold truncate">{t.category}</p>
                         <p className="text-[11px] text-slate-500 truncate">{t.date} · {t.desc}</p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className={`text-xs sm:text-sm font-bold ${t.type === "INCOME" ? "text-emerald-600" : "text-rose-600"}`}>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`text-xs sm:text-sm font-bold mr-1 ${t.type === "INCOME" ? "text-emerald-600" : "text-rose-600"}`}>
                           {t.type === "INCOME" ? "+" : "-"}{formatShortIDR(t.amount)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => openEditTxModal(t)}
+                          title="Edit catatan transaksi"
+                          className="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -3104,82 +3488,216 @@ export default function KoiCardShopApp() {
         </div>
       )}
 
-      {/* MODAL SOLD */}
-      {sellTarget && (
-        <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl">
-            <div className="flex justify-between items-center mb-2">
-              <h2 className="text-base font-bold">Tandai Terjual</h2>
-              <button onClick={() => setSellTarget(null)}><X className="w-5 h-5 text-slate-400" /></button>
+      {/* MODAL SOLD (TAMBAH & EDIT) */}
+      {sellTarget && (() => {
+        const parentForEdit = editSaleId && sellTarget.cardId
+          ? cards.find((c) => c.id === sellTarget.cardId)
+          : null;
+        const maxQtyAllowed = editSaleId
+          ? parentForEdit
+            ? Number(parentForEdit.quantity || 0) + Number(sellTarget.quantity || 1)
+            : 9999
+          : sellTarget.quantity;
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
+            <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl">
+              <div className="flex justify-between items-center mb-2">
+                <div>
+                  <h2 className="text-base font-bold">
+                    {editSaleId ? "Edit Data Terjual" : "Tandai Terjual"}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {sellTarget.cardName || sellTarget.name} · {sellTarget.condition}
+                  </p>
+                </div>
+                <button onClick={() => { setSellTarget(null); setEditSaleId(null); }}>
+                  <X className="w-5 h-5 text-slate-400" />
+                </button>
+              </div>
+              <form onSubmit={handleConfirmSell} className="space-y-2.5 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">Tanggal</label>
+                    <input type="date" required value={sDate} onChange={(e) => setSDate(e.target.value)} className="w-full border rounded-xl px-3 py-2" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">
+                      Qty {maxQtyAllowed < 9999 ? `(maks ${maxQtyAllowed})` : ""}
+                    </label>
+                    <input type="number" min="1" max={maxQtyAllowed} required value={sQty} onChange={(e) => setSQty(e.target.value)} className="w-full border rounded-xl px-3 py-2 font-bold" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Harga Sold / Unit (Rp) *</label>
+                  <input required value={sPrice} onChange={(e) => setSPrice(formatDots(e.target.value))} className="w-full border rounded-xl px-3 py-2 font-semibold" />
+                </div>
+                {editSaleId && (
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">Modal / Unit (Rp)</label>
+                    <input value={sBuy} onChange={(e) => setSBuy(formatDots(e.target.value))} className="w-full border rounded-xl px-3 py-2 font-semibold" />
+                  </div>
+                )}
+                <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl transition">
+                  {editSaleId ? "Simpan Perubahan" : "Konfirmasi Sold"}
+                </button>
+              </form>
             </div>
-            <form onSubmit={handleConfirmSell} className="space-y-2.5 text-xs">
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Tanggal</label>
-                  <input type="date" required value={sDate} onChange={(e) => setSDate(e.target.value)} className="w-full border rounded-xl px-3 py-2" />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Qty</label>
-                  <input type="number" min="1" max={sellTarget.quantity} required value={sQty} onChange={(e) => setSQty(e.target.value)} className="w-full border rounded-xl px-3 py-2 font-bold" />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-1">Harga Sold / Unit (Rp) *</label>
-                <input required value={sPrice} onChange={(e) => setSPrice(formatDots(e.target.value))} className="w-full border rounded-xl px-3 py-2 font-semibold" />
-              </div>
-              <button type="submit" className="w-full bg-emerald-600 text-white font-bold py-2.5 rounded-xl">Konfirmasi Sold</button>
-            </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL BATCH PO */}
-      {showBatchModal && (
-        <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
-          <div className="w-full max-w-md max-h-[85vh] bg-white rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto shadow-2xl">
-            <div className="flex justify-between items-center mb-3">
-              <h2 className="text-base font-bold">Batch PO & Ongkir Luar Negeri</h2>
-              <button onClick={() => setShowBatchModal(false)}><X className="w-5 h-5 text-slate-400" /></button>
-            </div>
-            <form onSubmit={handleSaveBatch} className="bg-slate-50 border rounded-xl p-3 space-y-2 text-xs mb-3">
-              <input required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="Nama Batch (misal: PO Jepang Des)" className="w-full bg-white border rounded-lg px-3 py-2" />
-              <input value={bShip} onChange={(e) => setBShip(formatDots(e.target.value))} placeholder="Total Ongkir Luar Negeri (Rp)" className="w-full bg-white border rounded-lg px-3 py-2 font-semibold" />
-              <button type="submit" className="w-full bg-blue-600 text-white font-bold py-2 rounded-lg">{editBatchId ? "Update & Bagi Rata" : "Simpan Batch"}</button>
-            </form>
-            <div className="space-y-2">
-              {batches.map((b) => (
-                <div key={b.id} className="border rounded-xl p-3 flex items-center justify-between text-xs">
-                  <div>
-                    <p className="font-bold">{b.name}</p>
-                    <p className="text-[10px] text-slate-500">Ongkir: {formatIDR(b.shippingCost)}</p>
+      {showBatchModal && (() => {
+        const selectableBatchCards = cards.filter(
+          (c) => (c.status === "AVAILABLE" && Number(c.quantity || 0) > 0) || (editBatchId && c.batchId === editBatchId)
+        );
+        return (
+          <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
+            <div className="w-full max-w-md max-h-[88vh] bg-white rounded-t-3xl sm:rounded-3xl p-5 overflow-y-auto shadow-2xl">
+              <div className="flex justify-between items-center mb-3">
+                <h2 className="text-base font-bold">Batch PO & Ongkir Luar Negeri</h2>
+                <button onClick={() => { setShowBatchModal(false); resetBatchForm(); }}>
+                  <X className="w-5 h-5 text-slate-400" />
+                </button>
+              </div>
+              <form onSubmit={handleSaveBatch} className="bg-slate-50 border rounded-xl p-3 space-y-2 text-xs mb-3">
+                {editBatchId && (
+                  <div className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5">
+                    Mode Edit Batch — ubah nama, tanggal, ongkir, atau item dalam batch ini.
                   </div>
-                  <button onClick={() => { setEditBatchId(b.id); setBName(b.name); setBShip(formatDots(b.shippingCost)); }} className="bg-slate-100 px-2.5 py-1.5 rounded-lg font-bold text-[11px]">
-                    Edit Ongkir
+                )}
+                <input required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="Nama Batch (misal: PO Jepang Des)" className="w-full bg-white border rounded-lg px-3 py-2" />
+                <div className="grid grid-cols-2 gap-2">
+                  <input type="date" required value={bDate} onChange={(e) => setBDate(e.target.value)} className="w-full bg-white border rounded-lg px-2.5 py-2" />
+                  <input value={bShip} onChange={(e) => setBShip(formatDots(e.target.value))} placeholder="Total Ongkir (Rp)" className="w-full bg-white border rounded-lg px-3 py-2 font-semibold" />
+                </div>
+
+                {selectableBatchCards.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-lg p-2 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                      <span>Item di Batch ini ({bCardIds.length} dipilih)</span>
+                      {bCardIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setBCardIds([])}
+                          className="text-rose-600 hover:underline"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-32 overflow-y-auto divide-y divide-slate-100">
+                      {selectableBatchCards.map((c) => {
+                        const checked = bCardIds.includes(c.id);
+                        return (
+                          <label key={c.id} className="flex items-center gap-2 py-1.5 cursor-pointer hover:bg-slate-50 px-1 rounded">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setBCardIds((prev) =>
+                                  checked ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                                )
+                              }
+                            />
+                            <span className="flex-1 min-w-0 truncate font-semibold text-[11px] text-slate-800">
+                              {c.name} <span className="text-slate-400 font-normal">({c.condition} · x{c.initialQuantity || c.quantity})</span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex gap-1.5">
+                  {editBatchId && (
+                    <button
+                      type="button"
+                      onClick={resetBatchForm}
+                      className="px-3 py-2 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold transition"
+                    >
+                      Batal
+                    </button>
+                  )}
+                  <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg transition">
+                    {editBatchId ? "Simpan Perubahan Batch" : "Simpan Batch"}
                   </button>
                 </div>
-              ))}
+              </form>
+              <div className="space-y-2">
+                {batches.length === 0 ? (
+                  <div className="border border-dashed border-slate-200 rounded-xl p-6 text-center text-xs text-slate-400">
+                    Belum ada Batch PO.
+                  </div>
+                ) : (
+                  batches.map((b) => {
+                    const linkedCards = cards.filter((c) => c.batchId === b.id);
+                    const linkedCount = linkedCards.length;
+                    const isEditing = editBatchId === b.id;
+                    return (
+                      <div key={b.id} className={`border rounded-xl p-3 flex items-center justify-between gap-2 text-xs ${isEditing ? "border-blue-400 bg-blue-50/40" : ""}`}>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold truncate">{b.name}</p>
+                          <p className="text-[10px] text-slate-500">
+                            {b.date ? `${b.date} · ` : ""}Ongkir: {formatIDR(b.shippingCost)}
+                            {linkedCount > 0 ? ` · ${linkedCount} item` : ""}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditBatchId(b.id);
+                              setBName(b.name);
+                              setBShip(formatDots(b.shippingCost));
+                              setBDate(b.date || TODAY);
+                              setBCardIds(linkedCards.map((c) => c.id));
+                            }}
+                            title="Edit batch & ongkir"
+                            className="bg-blue-50 hover:bg-blue-100 text-blue-700 px-2.5 py-1.5 rounded-lg font-bold text-[11px] flex items-center gap-1 transition"
+                          >
+                            <Pencil className="w-3 h-3" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                type: "batch",
+                                id: b.id,
+                                name: b.name,
+                                detail: `Ongkir: ${formatIDR(b.shippingCost)}${linkedCount > 0 ? ` · ${linkedCount} item terkait` : ""}`,
+                              })
+                            }
+                            title="Hapus batch & ongkir"
+                            className="bg-rose-50 hover:bg-rose-100 text-rose-600 p-1.5 rounded-lg transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* MODAL TRANSAKSI MANUAL */}
+      {/* MODAL TRANSAKSI MANUAL (TAMBAH & EDIT) */}
       {showTxModal && (
         <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-end sm:items-center justify-center sm:p-4">
           <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl">
             <div className="flex justify-between items-center mb-3">
-              <h2 className="text-base font-bold">Catat Transaksi</h2>
-              <button onClick={() => setShowTxModal(false)}><X className="w-5 h-5 text-slate-400" /></button>
+              <h2 className="text-base font-bold">
+                {editTxId ? "Edit Transaksi" : "Catat Transaksi"}
+              </h2>
+              <button onClick={() => { setShowTxModal(false); setEditTxId(null); }}>
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
             </div>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setTransactions([{ id: "tx_" + Date.now(), type: txType, category: txCat, amount: parseDots(txAmt), date: txDate, desc: txDesc }, ...transactions]);
-                setShowTxModal(false);
-                notify("Transaksi dicatat!");
-              }}
-              className="space-y-2.5 text-xs"
-            >
+            <form onSubmit={handleSaveTransaction} className="space-y-2.5 text-xs">
               <input type="date" required value={txDate} onChange={(e) => setTxDate(e.target.value)} className="w-full border rounded-xl px-3 py-2" />
               <select value={txType} onChange={(e) => setTxType(e.target.value as any)} className="w-full border rounded-xl px-3 py-2 bg-white">
                 <option value="EXPENSE">Pengeluaran</option>
@@ -3188,7 +3706,9 @@ export default function KoiCardShopApp() {
               <input required value={txCat} onChange={(e) => setTxCat(e.target.value)} placeholder="Kategori (Grading / Sleeve / Ongkir)" className="w-full border rounded-xl px-3 py-2" />
               <input required value={txAmt} onChange={(e) => setTxAmt(formatDots(e.target.value))} placeholder="Nominal (Rp)" className="w-full border rounded-xl px-3 py-2 font-semibold" />
               <input required value={txDesc} onChange={(e) => setTxDesc(e.target.value)} placeholder="Keterangan" className="w-full border rounded-xl px-3 py-2" />
-              <button type="submit" className="w-full bg-slate-900 text-white font-bold py-2.5 rounded-xl">Simpan</button>
+              <button type="submit" className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl transition">
+                {editTxId ? "Simpan Perubahan" : "Simpan"}
+              </button>
             </form>
           </div>
         </div>
@@ -3200,9 +3720,11 @@ export default function KoiCardShopApp() {
         onClose={() => {
           setShowTradeModal(false);
           setTradeInitialCardId(null);
+          setEditingTrade(null);
         }}
-        activeCards={activeCards}
+        activeCards={tradeModalActiveCards}
         initialCardId={tradeInitialCardId}
+        editingTrade={editingTrade}
         today={TODAY}
         onSubmitTrade={handleConfirmTrade}
       />
@@ -3225,6 +3747,8 @@ export default function KoiCardShopApp() {
                 <h3 className="text-sm font-extrabold text-slate-900">
                   {deleteConfirm.type === "trade"
                     ? "Yakin ingin membatalkan trade ini?"
+                    : deleteConfirm.type === "batch"
+                    ? "Yakin ingin menghapus batch ini?"
                     : "Yakin ingin menghapus barang ini?"}
                 </h3>
                 <p className="text-xs font-bold text-slate-800 mt-1 truncate">{deleteConfirm.name}</p>
@@ -3234,6 +3758,8 @@ export default function KoiCardShopApp() {
                 <p className="text-[11px] text-rose-600 mt-2">
                   {deleteConfirm.type === "trade"
                     ? "Stok kartu keluar akan dikembalikan ke Collection, kartu masuk hasil trade akan dihapus, dan catatan cash trade terkait akan dihapus."
+                    : deleteConfirm.type === "batch"
+                    ? "Batch dan catatan pengeluaran ongkirnya di Keuangan akan dihapus. Kartu yang terhubung tidak ikut terhapus, namun tambahan ongkir per unitnya akan direset ke Rp 0."
                     : "Tindakan ini permanen dan catatan modal/transaksi terkait juga akan dihapus."}
                 </p>
               </div>
@@ -3252,6 +3778,7 @@ export default function KoiCardShopApp() {
                   if (deleteConfirm.type === "card") handleDeleteCard(deleteConfirm.id);
                   else if (deleteConfirm.type === "sale") handleDeleteSale(deleteConfirm.id);
                   else if (deleteConfirm.type === "trade") handleUndoTrade(deleteConfirm.id);
+                  else if (deleteConfirm.type === "batch") handleDeleteBatch(deleteConfirm.id);
                   else handleDeleteTransaction(deleteConfirm.id);
                   setDeleteConfirm(null);
                 }}

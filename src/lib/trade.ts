@@ -385,3 +385,71 @@ export function undoTradeInVault(
 
   return { ok: true, nextCards, nextTx, nextTrades };
 }
+
+export function updateTradeInVault(
+  tradeId: string,
+  cards: any[],
+  sales: any[],
+  transactions: any[],
+  trades: TradeRecord[],
+  payload: TradeSubmitPayload
+):
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      nextCards: any[];
+      nextTx: any[];
+      nextTrades: TradeRecord[];
+      tradeRecord: TradeRecord;
+    } {
+  const existing = trades.find((t) => t.id === tradeId);
+  if (!existing) {
+    return { ok: false, error: "Data trade tidak ditemukan." };
+  }
+
+  // First safely revert the old trade effects (blocks if a received card was already sold or re-traded)
+  const reverted = undoTradeInVault(tradeId, cards, sales, transactions, trades);
+  if ("error" in reverted) {
+    return {
+      ok: false,
+      error: reverted.error.replace("membatalkan", "mengedit"),
+    };
+  }
+
+  // Re-apply the edited trade while preserving the original tradeId & createdAt and position in list
+  const applied = applyTradeToVault(
+    reverted.nextCards,
+    reverted.nextTx,
+    reverted.nextTrades,
+    payload
+  );
+
+  const newTradeId = applied.tradeRecord.id;
+  const updatedRecord: TradeRecord = {
+    ...applied.tradeRecord,
+    id: existing.id,
+    createdAt: existing.createdAt,
+  };
+
+  // Remap sourceTradeId on newly created cards and referenceId on trade cash tx to keep original tradeId
+  const nextCards = applied.nextCards.map((c) =>
+    c.sourceTradeId === newTradeId ? { ...c, sourceTradeId: existing.id } : c
+  );
+
+  const nextTx = applied.nextTx.map((t) =>
+    t.referenceType === "TRADE_CASH" && t.referenceId === newTradeId
+      ? { ...t, id: "tx_" + existing.id, referenceId: existing.id }
+      : t
+  );
+
+  const nextTrades = trades.map((tr) => (tr.id === existing.id ? updatedRecord : tr));
+
+  return {
+    ok: true,
+    nextCards,
+    nextTx,
+    nextTrades,
+    tradeRecord: updatedRecord,
+  };
+}
+

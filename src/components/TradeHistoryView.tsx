@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ArrowLeftRight, ArrowRight, RotateCcw, Search, X } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Pencil, RotateCcw, Search, X } from "lucide-react";
 import { TradeRecord } from "@/lib/trade";
 
 function formatIDR(n: number) {
@@ -20,12 +20,14 @@ function formatShortIDR(n: number) {
 interface TradeHistoryViewProps {
   trades: TradeRecord[];
   onStartNewTrade: () => void;
+  onRequestEditTrade: (trade: TradeRecord) => void;
   onRequestUndoTrade: (trade: TradeRecord) => void;
 }
 
 export default function TradeHistoryView({
   trades,
   onStartNewTrade,
+  onRequestEditTrade,
   onRequestUndoTrade,
 }: TradeHistoryViewProps) {
   const [query, setQuery] = useState("");
@@ -195,14 +197,24 @@ export default function TradeHistoryView({
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onRequestUndoTrade(tr)}
-                    className="flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition"
-                    title="Batalkan trade dan kembalikan stok"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" /> Batalkan
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onRequestEditTrade(tr)}
+                      className="flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:bg-blue-50 px-2.5 py-1 rounded-lg transition"
+                      title="Edit data trade ini"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRequestUndoTrade(tr)}
+                      className="flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg transition"
+                      title="Batalkan / hapus trade dan kembalikan stok"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Hapus
+                    </button>
+                  </div>
                 </div>
 
                 {/* Body: Given -> Received */}

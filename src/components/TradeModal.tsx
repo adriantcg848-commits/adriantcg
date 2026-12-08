@@ -18,6 +18,7 @@ import {
   CashDirection,
   TradeDraftReceivedInput,
   TradeGivenItem,
+  TradeRecord,
   TradeSubmitPayload,
   computeAutoUnitCosts,
   formatTradeCondition,
@@ -55,8 +56,16 @@ interface TradeModalProps {
   onClose: () => void;
   activeCards: any[];
   initialCardId?: string | null;
+  editingTrade?: TradeRecord | null;
   today: string;
   onSubmitTrade: (payload: TradeSubmitPayload) => void;
+}
+
+function parseSlabCondition(condition: string): { company: string; grade: string } {
+  const parts = String(condition || "").trim().split(/\s+/);
+  const comp = parts[0] && GRADING_COMPANIES.includes(parts[0]) ? parts[0] : "PSA";
+  const grade = parts.slice(1).join(" ") || (GRADING_SCALE[comp]?.[0] ?? "10");
+  return { company: comp, grade };
 }
 
 function createEmptyReceived(prefill?: Partial<TradeDraftReceivedInput>): TradeDraftReceivedInput {
@@ -74,7 +83,7 @@ function createEmptyReceived(prefill?: Partial<TradeDraftReceivedInput>): TradeD
     quantity: prefill?.quantity || 1,
     tradeValue: prefill?.tradeValue || 0,
     targetPrice: prefill?.targetPrice || prefill?.tradeValue || 0,
-    manualBuyPrice: null,
+    manualBuyPrice: prefill?.manualBuyPrice ?? null,
   };
 }
 
@@ -83,6 +92,7 @@ export default function TradeModal({
   onClose,
   activeCards,
   initialCardId,
+  editingTrade,
   today,
   onSubmitTrade,
 }: TradeModalProps) {
@@ -113,18 +123,62 @@ export default function TradeModal({
   // Initialize state every time modal opens
   useEffect(() => {
     if (!open) return;
-    setDate(today);
-    setPartner("");
-    setNote("");
     setOutPickerQuery("");
     setShowOutPicker(false);
     setCatQuery("");
     setCatResults([]);
     setShowCatSearch(false);
     setExpandedPhotoId(null);
+    setFormError("");
+
+    if (editingTrade) {
+      setDate(editingTrade.date || today);
+      setPartner(editingTrade.partner && editingTrade.partner !== "-" ? editingTrade.partner : "");
+      setNote(editingTrade.note || "");
+      setCashDirection(editingTrade.cashDirection || "NONE");
+      setCashAmountStr(
+        editingTrade.cashDirection !== "NONE" && editingTrade.cashAmount > 0
+          ? formatDots(editingTrade.cashAmount)
+          : ""
+      );
+      setOutgoing(
+        (editingTrade.givenItems || []).map((g) => ({
+          cardId: g.cardId,
+          quantity: Math.max(1, Number(g.quantity || 1)),
+          tradeValueStr: formatDots(g.tradeValue || 0),
+        }))
+      );
+      setIncoming(
+        (editingTrade.receivedItems || []).length > 0
+          ? editingTrade.receivedItems.map((r, idx) => {
+              const parsed = parseSlabCondition(r.condition);
+              return createEmptyReceived({
+                tempId: `edit_in_${idx}_${Date.now()}`,
+                tcg: r.tcg || "Pokémon",
+                cardType: r.cardType || "RAW",
+                gradeCompany: parsed.company,
+                gradeValue: parsed.grade,
+                name: r.name || "",
+                set: r.set && r.set !== "-" ? r.set : "",
+                number: r.number || "",
+                lang: r.lang || "EN",
+                imageUrl: r.imageUrl || "",
+                quantity: Math.max(1, Number(r.quantity || 1)),
+                tradeValue: Number(r.tradeValue || 0),
+                targetPrice: Number(r.targetPrice || 0),
+                manualBuyPrice: null,
+              });
+            })
+          : [createEmptyReceived()]
+      );
+      return;
+    }
+
+    setDate(today);
+    setPartner("");
+    setNote("");
     setCashDirection("NONE");
     setCashAmountStr("");
-    setFormError("");
 
     if (initialCardId) {
       const target = activeCards.find((c) => c.id === initialCardId);
@@ -144,7 +198,7 @@ export default function TradeModal({
     }
 
     setIncoming([createEmptyReceived()]);
-  }, [open, initialCardId, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, initialCardId, editingTrade, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Catalog search inside modal (debounced)
   useEffect(() => {
@@ -430,10 +484,12 @@ export default function TradeModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
-                Trade / Tukar Tambah Collection
+                {editingTrade ? "Edit Trade / Tukar Tambah" : "Trade / Tukar Tambah Collection"}
               </h2>
               <p className="text-[11px] text-slate-500 truncate">
-                Stok keluar otomatis dikurangi, kartu masuk otomatis terhitung modalnya.
+                {editingTrade
+                  ? "Ubah item keluar/masuk, nilai trade, partner, atau selisih cash — stok & keuangan ikut diperbarui."
+                  : "Stok keluar otomatis dikurangi, kartu masuk otomatis terhitung modalnya."}
               </p>
             </div>
           </div>
@@ -1214,7 +1270,8 @@ export default function TradeModal({
                 type="submit"
                 className="px-5 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-extrabold shadow-md flex items-center justify-center gap-1.5 transition"
               >
-                <ArrowLeftRight className="w-4 h-4" /> Konfirmasi Trade
+                <ArrowLeftRight className="w-4 h-4" />{" "}
+                {editingTrade ? "Simpan Perubahan Trade" : "Konfirmasi Trade"}
               </button>
             </div>
           </div>
