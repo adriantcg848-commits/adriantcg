@@ -223,6 +223,12 @@ function upgradeImageUrl(rawUrl: string): string {
   if (url.includes("images.pokemontcg.io") && url.endsWith(".png") && !url.endsWith("_hires.png")) {
     return url.replace(/\.png$/i, "_hires.png");
   }
+  if (
+    url.includes("storage.googleapis.com/images.pricecharting.com/") &&
+    /\/60\.(jpg|jpeg|png|webp)$/i.test(url)
+  ) {
+    return url.replace(/\/60\.(jpg|jpeg|png|webp)$/i, "/240.$1");
+  }
   return url;
 }
 
@@ -379,6 +385,58 @@ function makeCard(params: {
   };
 }
 
+function isNumericCardToken(token: string): boolean {
+  return /^#?[0-9]+(\/[0-9a-z-]+)?$/i.test(token);
+}
+
+function isAlphanumericCardCodeToken(token: string): boolean {
+  return /^#?[a-z]{1,5}-?\d+[a-z0-9-]*$/i.test(token);
+}
+
+function normalizeCardCodeSegments(code: string): string {
+  const base = normalizeText(code).replace(/^#/, "").split("/")[0];
+  return base
+    .split("-")
+    .map((seg) => seg.replace(/^([a-z]*)0+(\d+)$/, "$1$2"))
+    .join("-");
+}
+
+function buildFlexibleCodeLikePatterns(rawToken: string): string[] {
+  const clean = normalizeText(rawToken).replace(/^#/, "").split("/")[0];
+  if (!clean) return [];
+  const patterns = new Set<string>([clean]);
+
+  if (/^\d+$/.test(clean)) {
+    const unpad = clean.replace(/^0+/, "") || clean;
+    patterns.add(unpad);
+    if (unpad.length < 3) patterns.add(unpad.padStart(3, "0"));
+  } else {
+    // e.g. "op5-119" -> "op%5%119", "st21-14" -> "st21%14", "p-43" -> "p%43"
+    const dashMatch = clean.match(/^([a-z]+)0*(\d*)-0*(\d+)$/i);
+    if (dashMatch) {
+      const [, letters, setDigits, cardDigits] = dashMatch;
+      const wildcard = setDigits
+        ? `${letters}%${setDigits}%${cardDigits}`
+        : `${letters}%${cardDigits}`;
+      patterns.add(wildcard);
+      if (cardDigits.length < 3) {
+        const paddedCard = cardDigits.padStart(3, "0");
+        patterns.add(
+          setDigits ? `${letters}%${setDigits}-${paddedCard}` : `${letters}-${paddedCard}`
+        );
+      }
+    } else {
+      const compactMatch = clean.match(/^([a-z]+)0*(\d+)$/i);
+      if (compactMatch) {
+        const [, letters, digits] = compactMatch;
+        patterns.add(`${letters}%${digits}`);
+      }
+    }
+  }
+
+  return Array.from(patterns).slice(0, 4);
+}
+
 function matchesSingleToken(
   card: CatalogCard,
   rawToken: string,
@@ -400,22 +458,42 @@ function matchesSingleToken(
     return cardNumLeft === cleanTLeft && cardNumRight === cleanTRight;
   }
 
-  // 2. Pure numeric token (e.g. "41", "041", "151") -> exact card numerator OR standalone number in set_name!
-  // NEVER matches arbitrary substrings across "/" (like "24/100" -> "24100" or "64/116" -> "64116" or "SM241")!
+  // 2. Pure numeric token (e.g. "41", "014", "119", "151"):
+  //    - Exact Pokémon-style numerator ("041/147" -> "41")
+  //    - Trailing card number after "-" in One Piece / Yu-Gi-Oh! / Promo codes ("ST21-014" -> "14", "OP05-119" -> "119", "P-043" -> "43")
+  //    - Standalone number in set_name (e.g. "151")
   if (/^\d+$/.test(t)) {
     const targetNum = t.replace(/^0+/, "") || t;
     if (cardNumLeft === targetNum) return true;
+    const baseNumPart = rawLeft || rawCardNum;
+    if (baseNumPart.includes("-")) {
+      const dashParts = baseNumPart.split("-");
+      const lastSeg = dashParts[dashParts.length - 1] || "";
+      const trailingDigits = lastSeg.match(/^(?:en|jp|kr|fr|de|it|sp|pt)?0*(\d+)$/i)?.[1];
+      if (trailingDigits && trailingDigits === targetNum) return true;
+    }
     const escapedTarget = targetNum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const setNumRx = new RegExp(`(?:^|[^0-9])0*${escapedTarget}(?![0-9])`, "i");
     if (setNumRx.test(card.set_name)) return true;
     return false;
   }
 
-  // 3. Alphanumeric card code token (e.g. "sm241", "op05-119", "sv4a", "h29")
-  if (/^[a-z]{1,5}\d+[a-z0-9-]*$/i.test(t)) {
-    const compactT = t.replace(/-/g, "");
-    const compactCardNum = rawCardNum.replace(/-/g, "");
+  // 3. Alphanumeric card code token (e.g. "sm241", "op05-119", "op5-119", "st21-014", "st21-14", "p-043", "p43", "sv4a", "h29")
+  if (/^[a-z]{1,5}-?\d+[a-z0-9-]*$/i.test(t)) {
+    const normT = normalizeCardCodeSegments(t);
+    const normCardNum = normalizeCardCodeSegments(rawCardNum);
+    if (normCardNum === normT) return true;
+
+    const compactT = normT.replace(/-/g, "");
+    const compactCardNum = normCardNum.replace(/-/g, "");
     if (compactCardNum === compactT || compactCardNum.startsWith(`${compactT}/`)) return true;
+
+    const rawCompactT = t.replace(/-/g, "");
+    const rawCompactCardNum = rawCardNum.replace(/-/g, "");
+    if (rawCompactCardNum === rawCompactT || rawCompactCardNum.startsWith(`${rawCompactT}/`)) {
+      return true;
+    }
+
     const escapedT = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const codeRx = new RegExp(`(?:^|[^a-z0-9])${escapedT}(?![a-z0-9])`, "i");
     return (
@@ -425,7 +503,7 @@ function matchesSingleToken(
     );
   }
 
-  // 4. Text / word token (e.g. "umbreon", "aquapolis", "ex", "reverse", "holo", "1st")
+  // 4. Text / word token (e.g. "umbreon", "aquapolis", "magazine", "ex", "reverse", "holo", "1st")
   const jpWord = tokenJpMap?.get(t);
   if (jpWord && card.name.includes(jpWord)) return true;
 
@@ -470,8 +548,12 @@ async function searchSupabase(
       .filter((t) => t.length > 0);
     if (safeTokens.length === 0) return [];
 
-    const nameTokens = safeTokens.filter((t) => !/^#?[0-9]+(\/[0-9a-z-]+)?$/i.test(t));
-    const numTokens = safeTokens.filter((t) => /^#?[0-9]+(\/[0-9a-z-]+)?$/i.test(t));
+    const nameTokens = safeTokens.filter(
+      (t) => !isNumericCardToken(t) && !isAlphanumericCardCodeToken(t)
+    );
+    const numTokens = safeTokens.filter(
+      (t) => isNumericCardToken(t) || isAlphanumericCardCodeToken(t)
+    );
 
     // Pick the rarest/longest non-modifier token as primary for single-token OR query
     const primaryToken =
@@ -485,6 +567,10 @@ async function searchSupabase(
       `set_name.ilike.%${cleanPrimary}%`,
       `card_number.ilike.%${cleanPrimary.split("/")[0]}%`,
     ];
+    for (const pat of buildFlexibleCodeLikePatterns(cleanPrimary)) {
+      const clause = `card_number.ilike.%${pat}%`;
+      if (!orClauses.includes(clause)) orClauses.push(clause);
+    }
     if (jpTranslatedTokens[0]) {
       orClauses.push(`name.ilike.%${jpTranslatedTokens[0]}%`);
     }
@@ -535,8 +621,15 @@ async function searchSupabase(
         query = query.ilike("name", `%${nt}%`);
       }
       for (const numT of numTokens.slice(0, 2)) {
-        const cleanN = numT.replace(/^#/, "").split("/")[0];
-        query = query.or(`card_number.ilike.%${cleanN}%,set_name.ilike.%${cleanN}%`);
+        const patterns = buildFlexibleCodeLikePatterns(numT);
+        const clauses = patterns.flatMap((p) => [
+          `card_number.ilike.%${p}%`,
+          `set_name.ilike.%${p}%`,
+          ...(isAlphanumericCardCodeToken(numT) ? [`name.ilike.%${p}%`] : []),
+        ]);
+        if (clauses.length > 0) {
+          query = query.or(Array.from(new Set(clauses)).join(","));
+        }
       }
       query = query.order("market_price_idr", { ascending: false, nullsFirst: false });
       return query;
@@ -561,8 +654,10 @@ async function searchSupabase(
       let q1Final = q1;
       for (const r of rest) q1Final = q1Final.ilike("set_name", `%${r}%`);
       for (const numT of numTokens.slice(0, 1)) {
-        const cleanN = numT.replace(/^#/, "").split("/")[0];
-        q1Final = q1Final.ilike("card_number", `%${cleanN}%`);
+        const pats = buildFlexibleCodeLikePatterns(numT);
+        if (pats.length > 0) {
+          q1Final = q1Final.or(pats.map((p) => `card_number.ilike.%${p}%`).join(","));
+        }
       }
       q1Final = q1Final.order("market_price_idr", { ascending: false, nullsFirst: false });
 
@@ -572,8 +667,10 @@ async function searchSupabase(
       ).ilike("name", `%${last}%`);
       for (const b of beforeLast) q2Final = q2Final.ilike("set_name", `%${b}%`);
       for (const numT of numTokens.slice(0, 1)) {
-        const cleanN = numT.replace(/^#/, "").split("/")[0];
-        q2Final = q2Final.ilike("card_number", `%${cleanN}%`);
+        const pats = buildFlexibleCodeLikePatterns(numT);
+        if (pats.length > 0) {
+          q2Final = q2Final.or(pats.map((p) => `card_number.ilike.%${p}%`).join(","));
+        }
       }
       q2Final = q2Final.order("market_price_idr", { ascending: false, nullsFirst: false });
 
@@ -1108,6 +1205,287 @@ async function searchYugioh(
   }
 }
 
+const priceChartingCache = new Map<
+  string,
+  { data: CatalogCard[]; fetchedAt: number }
+>();
+const PRICECHARTING_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function decodeHtmlEntities(str: string): string {
+  return (str || "")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripHtmlTags(str: string): string {
+  return decodeHtmlEntities((str || "").replace(/<[^>]+>/g, " "));
+}
+
+function classifyPriceChartingSetSlug(setSlug: string): {
+  game: "pokemon" | "onepiece" | "yugioh";
+  language: "EN" | "JP";
+  fallbackSetName: string;
+} | null {
+  const slug = (setSlug || "").toLowerCase();
+  let game: "pokemon" | "onepiece" | "yugioh" | null = null;
+  if (slug.startsWith("one-piece-")) game = "onepiece";
+  else if (slug.startsWith("pokemon-")) game = "pokemon";
+  else if (slug.startsWith("yugioh-")) game = "yugioh";
+  if (!game) return null;
+
+  const isJp =
+    slug.includes("-japanese-") ||
+    slug.endsWith("-japanese") ||
+    slug.includes("japanese-");
+
+  const fallbackSetName = slug
+    .split("-")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+
+  return { game, language: isJp ? "JP" : "EN", fallbackSetName };
+}
+
+function parsePriceChartingTitle(
+  rawTitle: string,
+  cardSlug: string
+): { name: string; cardNumber: string } {
+  let text = decodeHtmlEntities(rawTitle);
+  let cardNumber = "";
+
+  // 1. Extract explicit #cardNumber (e.g. "#ST21-014", "#227/S-P", "#OP05-119", "#4")
+  const endHashMatch = text.match(/#([A-Za-z0-9][A-Za-z0-9./-]*)\s*$/);
+  if (endHashMatch) {
+    cardNumber = endHashMatch[1].trim();
+    text = text.slice(0, endHashMatch.index).trim();
+  } else {
+    const anyHashMatch = text.match(/#([A-Za-z0-9][A-Za-z0-9/-]*)/);
+    if (anyHashMatch) {
+      cardNumber = anyHashMatch[1].trim();
+      text = text.replace(anyHashMatch[0], " ").replace(/\s+/g, " ").trim();
+    } else {
+      const codeMatch = text.match(
+        /\b((?:OP|ST|EB|PRB|P)[0-9]{0,2}-[0-9]{2,4}|[A-Z]{2,5}-(?:EN|JP)?[0-9]{2,4})\b/i
+      );
+      if (codeMatch) {
+        cardNumber = codeMatch[1].toUpperCase();
+        text = text.replace(codeMatch[0], " ").replace(/\s+/g, " ").trim();
+      }
+    }
+  }
+
+  // Fallback: extract One Piece / promo code from URL slug (e.g. "...-st21-014")
+  if (!cardNumber && cardSlug) {
+    const slugCode = cardSlug.match(
+      /(?:^|-)((?:op|st|eb|prb|p)\d{0,2}-\d{2,4})(?:-|$)/i
+    );
+    if (slugCode) {
+      cardNumber = slugCode[1].toUpperCase();
+    }
+  }
+
+  // Convert "[Magazine Promo]" -> "(Magazine Promo)" so makeCard keeps promo labels
+  // in card name while still extracting standard foil variants like "(Reverse Holo)"
+  text = text
+    .replace(/\[([^\]]+)\]/g, (_, inner) => {
+      const clean = String(inner || "").trim();
+      return clean ? ` (${clean})` : "";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return {
+    name: text || decodeHtmlEntities(rawTitle),
+    cardNumber,
+  };
+}
+
+function normalizePriceChartingImage(rawUrl: string): string {
+  const u = (rawUrl || "").trim();
+  if (!u) return "";
+  if (/pricecharting\.com\/images\/(ebay|tcgplayer|icon|logo|placeholder|no-image)/i.test(u)) {
+    return "";
+  }
+  return u.startsWith("//") ? `https:${u}` : u;
+}
+
+async function searchPriceCharting(
+  q: string,
+  game: "all" | "pokemon" | "onepiece" | "yugioh",
+  lang: string
+): Promise<CatalogCard[]> {
+  const trimmed = q.trim();
+  if (trimmed.length < 3) return [];
+
+  const qLower = normalizeText(trimmed);
+  let pcQuery = trimmed;
+  if (game === "onepiece" && !qLower.includes("one piece")) {
+    pcQuery = `one piece ${trimmed}`;
+  } else if (game === "pokemon" && !qLower.includes("pokemon") && !qLower.includes("pokémon")) {
+    pcQuery = `pokemon ${trimmed}`;
+  } else if (game === "yugioh" && !qLower.includes("yugioh") && !qLower.includes("yu-gi-oh")) {
+    pcQuery = `yugioh ${trimmed}`;
+  }
+  if (lang === "jp" && !qLower.includes("japanese") && !/\bjp\b/i.test(qLower)) {
+    pcQuery = `${pcQuery} japanese`;
+  }
+
+  const cacheKey = `${game}|${lang}|${normalizeText(pcQuery)}`;
+  const cached = priceChartingCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < PRICECHARTING_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  try {
+    const searchUrl = `https://www.pricecharting.com/search-products?q=${encodeURIComponent(
+      pcQuery
+    )}&type=prices`;
+    const res = await fetch(searchUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    if (!html) return [];
+
+    const results: CatalogCard[] = [];
+    const seenIds = new Set<string>();
+
+    const pushParsedCard = (params: {
+      href: string;
+      rawTitle: string;
+      rawSetName: string;
+      rawImage: string;
+      priceUsd: number;
+    }) => {
+      const cleanHref = decodeHtmlEntities(params.href);
+      const afterGame = cleanHref.split("/game/")[1];
+      if (!afterGame) return;
+      const segments = afterGame.split(/[?#]/)[0].split("/").filter(Boolean);
+      if (segments.length < 2) return;
+
+      const setSlug = segments[0];
+      const cardSlug = segments[segments.length - 1];
+      const classified = classifyPriceChartingSetSlug(setSlug);
+      if (!classified) return;
+
+      if (game !== "all" && classified.game !== game) return;
+      if (lang !== "all" && classified.language.toLowerCase() !== lang) return;
+
+      const id = `pc-${classified.language.toLowerCase()}-${setSlug}-${cardSlug}`;
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+
+      const { name, cardNumber } = parsePriceChartingTitle(params.rawTitle, cardSlug);
+      if (!name) return;
+
+      const setName = params.rawSetName || classified.fallbackSetName;
+      results.push(
+        makeCard({
+          id,
+          name,
+          game: classified.game,
+          language: classified.language,
+          set_name: setName,
+          card_number: cardNumber,
+          image_url: normalizePriceChartingImage(params.rawImage),
+          market_price_usd: params.priceUsd,
+          source: "pricecharting",
+        })
+      );
+    };
+
+    // Case A: Direct redirect to a single product page
+    if (html.includes('id="used_price"') && html.includes('id="product_name"')) {
+      const canonM =
+        html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
+      const h1M = html.match(/<h1[^>]*id=["']product_name["'][^>]*>([\s\S]*?)<\/h1>/i);
+      if (canonM?.[1] && h1M?.[1]) {
+        const setAnchorM = h1M[1].match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+        const rawSetName = setAnchorM ? stripHtmlTags(setAnchorM[1]) : "";
+        const rawTitle = stripHtmlTags(h1M[1].replace(/<a[^>]*>[\s\S]*?<\/a>/gi, " "));
+        const imgM =
+          html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+          html.match(
+            /(?:data-src|src)=["']((?:https?:)?\/\/storage\.googleapis\.com\/images\.pricecharting\.com\/[^"']+)["']/i
+          );
+        const priceM = html.match(
+          /<td[^>]*id=["']used_price["'][^>]*>[\s\S]*?\$([\d,]+(?:\.\d{1,2})?)/i
+        );
+        const priceUsd = priceM ? Number(priceM[1].replace(/,/g, "")) || 0 : 0;
+
+        pushParsedCard({
+          href: canonM[1],
+          rawTitle,
+          rawSetName,
+          rawImage: imgM?.[1] || "",
+          priceUsd,
+        });
+      }
+    } else {
+      // Case B: Search results table (<tr id="product-..."> / <tr data-product="...">)
+      const rowMatches = [
+        ...html.matchAll(
+          /<tr[^>]*(?:id=["']product-\d+["']|data-product=["']\d+["'])[^>]*>([\s\S]*?)<\/tr>/gi
+        ),
+      ];
+      for (const rm of rowMatches.slice(0, 45)) {
+        const rowHtml = rm[1] || "";
+        const titleCellM = rowHtml.match(
+          /<td[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/td>/i
+        );
+        const titleSource = titleCellM ? titleCellM[1] : rowHtml;
+        const linkM = titleSource.match(
+          /<a[^>]+href=["']([^"']*\/game\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
+        );
+        if (!linkM) continue;
+
+        const consoleCellM = rowHtml.match(
+          /<td[^>]*class=["'][^"']*console[^"']*["'][^>]*>([\s\S]*?)<\/td>/i
+        );
+        const rawSetName = consoleCellM ? stripHtmlTags(consoleCellM[1]) : "";
+        const imgM = rowHtml.match(
+          /(?:data-src|data-original|src)=["']((?:https?:)?\/\/storage\.googleapis\.com\/images\.pricecharting\.com\/[^"']+)["']/i
+        );
+        const priceM =
+          rowHtml.match(
+            /<td[^>]*class=["'][^"']*used_price[^"']*["'][^>]*>[\s\S]*?\$([\d,]+(?:\.\d{1,2})?)/i
+          ) || rowHtml.match(/class=["'][^"']*js-price[^"']*["'][^>]*>\s*\$([\d,]+(?:\.\d{1,2})?)/i);
+        const priceUsd = priceM ? Number(priceM[1].replace(/,/g, "")) || 0 : 0;
+
+        pushParsedCard({
+          href: linkM[1],
+          rawTitle: stripHtmlTags(linkM[2]),
+          rawSetName,
+          rawImage: imgM?.[1] || "",
+          priceUsd,
+        });
+      }
+    }
+
+    if (priceChartingCache.size >= 80) {
+      const oldestKey = priceChartingCache.keys().next().value;
+      if (oldestKey) priceChartingCache.delete(oldestKey);
+    }
+    priceChartingCache.set(cacheKey, { data: results, fetchedAt: Date.now() });
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") || "").trim();
@@ -1151,6 +1529,9 @@ export async function GET(req: NextRequest) {
   if (wantYugioh) {
     if (wantEN) tasks.push(searchYugioh(q, "EN"));
     if (lang === "jp") tasks.push(searchYugioh(q, "JP"));
+  }
+  if (q.length >= 3) {
+    tasks.push(searchPriceCharting(q, game, lang));
   }
 
   const settled = await Promise.allSettled(tasks);
@@ -1213,8 +1594,12 @@ export async function GET(req: NextRequest) {
     return !groupsWithExplicitVariant.has(groupKey);
   });
   const qLower = normalizeText(q);
-  const textQueryTokens = queryTokens.filter((t) => !/^#?[0-9]+(\/[0-9a-z-]+)?$/i.test(t));
-  const numQueryTokens = queryTokens.filter((t) => /^#?[0-9]+(\/[0-9a-z-]+)?$/i.test(t));
+  const textQueryTokens = queryTokens.filter(
+    (t) => !isNumericCardToken(t) && !isAlphanumericCardCodeToken(t)
+  );
+  const numQueryTokens = queryTokens.filter(
+    (t) => isNumericCardToken(t) || isAlphanumericCardCodeToken(t)
+  );
 
   // Per-token word-start boundary check (matches "Monkey.D.Luffy" for "luffy" AND "Umbreon"+"Aquapolis"
   // across name + set_name, while still rejecting mid-word accidents like "Fluffy Berry" for "luffy"!)
