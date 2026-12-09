@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
+import { BRAND_FILE_PREFIX } from "@/lib/brand";
 
 export async function POST(req: NextRequest) {
   const body = await req.json();
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
   return new NextResponse(buffer, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="KOI-Card-Shop-${type}-${period || "all"}.xlsx"`,
+      "Content-Disposition": `attachment; filename="${BRAND_FILE_PREFIX}-${type}-${period || "all"}.xlsx"`,
     },
   });
 }

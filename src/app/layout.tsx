@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
+import { BRAND_FULL_NAME } from "@/lib/brand";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "KOI Card Shop — Pokémon, One Piece & Yu-Gi-Oh!",
+  title: `${BRAND_FULL_NAME} — Pokémon, One Piece & Yu-Gi-Oh!`,
   description: "Sistem Inventory TCG, Cek Market Median eBay, Batch Ongkir, dan Laporan Keuangan",
 };
 

@@ -8,6 +8,7 @@ import {
   BarChart3, AlertTriangle, ArrowLeftRight
 } from "lucide-react";
 import { detectCardLanguage } from "@/lib/card-lang";
+import { BRAND_FILE_PREFIX, BRAND_PRIMARY, BRAND_SECONDARY } from "@/lib/brand";
 import {
   extractVariantFromName,
   getVariantBadgeClass,
@@ -1629,7 +1630,7 @@ export default function KoiCardShopApp() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `KOI-Card-Shop-${type}-${CURRENT_MONTH}.xlsx`;
+    a.download = `${BRAND_FILE_PREFIX}-${type}-${CURRENT_MONTH}.xlsx`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -2087,8 +2088,10 @@ export default function KoiCardShopApp() {
               <TrendingUp className="w-5 h-5 text-white" />
             </div>
             <div className="text-left leading-none">
-              <span className="text-lg font-black tracking-tight text-blue-600">KOI </span>
-              <span className="text-lg font-black tracking-wide text-emerald-500">Card Shop</span>
+              <span className="text-lg font-black tracking-tight text-blue-600">{BRAND_PRIMARY}</span>
+              {BRAND_SECONDARY && (
+                <span className="text-lg font-black tracking-wide text-emerald-500"> {BRAND_SECONDARY}</span>
+              )}
             </div>
           </button>
 
@@ -2133,8 +2136,10 @@ export default function KoiCardShopApp() {
                   <TrendingUp className="w-6 h-6 text-white" />
                 </div>
                 <div className="leading-none">
-                  <div className="text-2xl font-black tracking-tight text-blue-600">KOI</div>
-                  <div className="text-base font-black tracking-tight text-emerald-500 -mt-0.5">Card Shop</div>
+                  <div className="text-2xl font-black tracking-tight text-blue-600">{BRAND_PRIMARY}</div>
+                  {BRAND_SECONDARY && (
+                    <div className="text-base font-black tracking-tight text-emerald-500 -mt-0.5">{BRAND_SECONDARY}</div>
+                  )}
                 </div>
               </div>
 
