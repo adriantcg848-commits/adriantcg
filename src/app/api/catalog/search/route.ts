@@ -223,12 +223,6 @@ function upgradeImageUrl(rawUrl: string): string {
   if (url.includes("images.pokemontcg.io") && url.endsWith(".png") && !url.endsWith("_hires.png")) {
     return url.replace(/\.png$/i, "_hires.png");
   }
-  if (
-    url.includes("storage.googleapis.com/images.pricecharting.com/") &&
-    /\/60\.(jpg|jpeg|png|webp)$/i.test(url)
-  ) {
-    return url.replace(/\/60\.(jpg|jpeg|png|webp)$/i, "/240.$1");
-  }
   return url;
 }
 
@@ -1205,11 +1199,134 @@ async function searchYugioh(
   }
 }
 
-const priceChartingCache = new Map<
-  string,
-  { data: CatalogCard[]; fetchedAt: number }
->();
-const PRICECHARTING_CACHE_TTL_MS = 5 * 60 * 1000;
+const EN_TO_JP_ONEPIECE_CHAR: Record<string, string> = {
+  luffy: "ルフィ",
+  zoro: "ゾロ",
+  nami: "ナミ",
+  usopp: "ウソップ",
+  sanji: "サンジ",
+  chopper: "チョッパー",
+  robin: "ロビン",
+  franky: "フランキー",
+  brook: "ブルック",
+  jinbe: "ジンベエ",
+  shanks: "シャンクス",
+  ace: "エース",
+  sabo: "サボ",
+  law: "ロー",
+  kid: "キッド",
+  yamato: "ヤマト",
+  uta: "ウタ",
+  hancock: "ハンコック",
+  boa: "ハンコック",
+  kaido: "カイドウ",
+  linlin: "リンリン",
+  bigmom: "リンリン",
+  teach: "ティーチ",
+  blackbeard: "ティーチ",
+  whitebeard: "ニューゲート",
+  newgate: "ニューゲート",
+  roger: "ロジャー",
+  mihawk: "ミホーク",
+  doflamingo: "ドフラミンゴ",
+  crocodile: "クロコダイル",
+  buggy: "バギー",
+  katakuri: "カタクリ",
+  enel: "エネル",
+  kuzan: "クザン",
+  sakazuki: "サカズキ",
+  borsalino: "ボルサリーノ",
+  koby: "コビー",
+  garp: "ガープ",
+  dragon: "ドラゴン",
+  bonney: "ボニー",
+  vivi: "ビビ",
+  rebecca: "レベッカ",
+  perona: "ペローナ",
+  carrot: "キャロット",
+  marco: "マルコ",
+  oden: "おでん",
+  rayleigh: "レイリー",
+  lucci: "ルッチ",
+  kuma: "くま",
+  moria: "モリア",
+  smoker: "スモーカー",
+  pudding: "プリン",
+  koala: "コアラ",
+  king: "キング",
+  queen: "クイーン",
+  jack: "ジャック",
+  ulti: "うるティ",
+  shirahoshi: "しらほし",
+  loki: "ロキ",
+};
+
+const EN_TO_JP_ONEPIECE_PROMO: Record<string, string> = {
+  magazine: "magazine",
+  flagship: "フラッグシップ",
+  championship: "チャンピオンシップ",
+  winner: "優勝",
+  vjump: "Vジャンプ",
+  saikyo: "最強ジャンプ",
+  anniversary: "アニバーサリー",
+  treasure: "トレジャー",
+  promo: "プロモーション",
+};
+
+const JP_TO_EN_ONEPIECE_NAME: [string, string][] = [
+  ["モンキー・D・ルフィ", "Monkey.D.Luffy"],
+  ["ロロノア・ゾロ", "Roronoa Zoro"],
+  ["トニートニー・チョッパー", "Tony Tony.Chopper"],
+  ["ニコ・ロビン", "Nico Robin"],
+  ["ポートガス・D・エース", "Portgas.D.Ace"],
+  ["トラファルガー・ロー", "Trafalgar Law"],
+  ["ユースタス・キッド", 'Eustass"Captain"Kid'],
+  ["ボア・ハンコック", "Boa Hancock"],
+  ["シャーロット・リンリン", "Charlotte Linlin"],
+  ["マーシャル・D・ティーチ", "Marshall.D.Teach"],
+  ["エドワード・ニューゲート", "Edward.Newgate"],
+  ["ゴール・D・ロジャー", "Gol.D.Roger"],
+  ["ジュラキュール・ミホーク", "Dracule Mihawk"],
+  ["ドンキホーテ・ドフラミンゴ", "Donquixote Doflamingo"],
+  ["サー・クロコダイル", "Sir Crocodile"],
+  ["シャーロット・カタクリ", "Charlotte Katakuri"],
+  ["モンキー・D・ガープ", "Monkey.D.Garp"],
+  ["モンキー・D・ドラゴン", "Monkey.D.Dragon"],
+  ["ジュエリー・ボニー", "Jewelry Bonney"],
+  ["ネフェルタリ・ビビ", "Nefertari Vivi"],
+  ["光月おでん", "Kozuki Oden"],
+  ["シルバーズ・レイリー", "Silvers Rayleigh"],
+  ["ロブ・ルッチ", "Rob Lucci"],
+  ["バーソロミュー・くま", "Bartholomew Kuma"],
+  ["ゲッコー・モリア", "Gecko Moria"],
+  ["シャーロット・プリン", "Charlotte Pudding"],
+  ["ナミ", "Nami"],
+  ["ウソップ", "Usopp"],
+  ["サンジ", "Sanji"],
+  ["フランキー", "Franky"],
+  ["ブルック", "Brook"],
+  ["ジンベエ", "Jinbe"],
+  ["シャンクス", "Shanks"],
+  ["サボ", "Sabo"],
+  ["ヤマト", "Yamato"],
+  ["ウタ", "Uta"],
+  ["カイドウ", "Kaido"],
+  ["バギー", "Buggy"],
+  ["エネル", "Enel"],
+  ["クザン", "Kuzan"],
+  ["サカズキ", "Sakazuki"],
+  ["ボルサリーノ", "Borsalino"],
+  ["コビー", "Koby"],
+  ["レベッカ", "Rebecca"],
+  ["ペローナ", "Perona"],
+  ["キャロット", "Carrot"],
+  ["マルコ", "Marco"],
+  ["スモーカー", "Smoker"],
+  ["コアラ", "Koala"],
+];
+
+const bandaiJpCache = new Map<string, { data: CatalogCard[]; fetchedAt: number }>();
+const BANDAI_JP_CACHE_TTL_MS = 15 * 60 * 1000;
 
 function decodeHtmlEntities(str: string): string {
   return (str || "")
@@ -1219,6 +1336,7 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&nbsp;/gi, " ")
+    .replace(/\u200b/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -1227,260 +1345,176 @@ function stripHtmlTags(str: string): string {
   return decodeHtmlEntities((str || "").replace(/<[^>]+>/g, " "));
 }
 
-function classifyPriceChartingSetSlug(setSlug: string): {
-  game: "pokemon" | "onepiece" | "yugioh";
-  language: "EN" | "JP";
-  fallbackSetName: string;
-} | null {
-  const slug = (setSlug || "").toLowerCase();
-  let game: "pokemon" | "onepiece" | "yugioh" | null = null;
-  if (slug.startsWith("one-piece-")) game = "onepiece";
-  else if (slug.startsWith("pokemon-")) game = "pokemon";
-  else if (slug.startsWith("yugioh-")) game = "yugioh";
-  if (!game) return null;
-
-  const isJp =
-    slug.includes("-japanese-") ||
-    slug.endsWith("-japanese") ||
-    slug.includes("japanese-");
-
-  const fallbackSetName = slug
-    .split("-")
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ");
-
-  return { game, language: isJp ? "JP" : "EN", fallbackSetName };
+function translateBandaiJpOnePieceName(rawJpName: string): string {
+  const nfkc = rawJpName.normalize("NFKC").trim();
+  for (const [jp, en] of JP_TO_EN_ONEPIECE_NAME) {
+    if (nfkc === jp) return en;
+  }
+  return nfkc;
 }
 
-function parsePriceChartingTitle(
-  rawTitle: string,
-  cardSlug: string
-): { name: string; cardNumber: string } {
-  let text = decodeHtmlEntities(rawTitle);
-  let cardNumber = "";
+function detectBandaiPromoLabel(cardId: string, getInfo: string): string {
+  const info = getInfo || "";
+  if (/magazine/i.test(info)) {
+    const volM = info.match(/(?:vol\.?\s*|0)(\d{2})\b/i);
+    return volM ? `ONE PIECE magazine Vol.${Number(volM[1])}` : "ONE PIECE magazine Promo";
+  }
+  if (info.includes("フラッグシップ")) return "Flagship Battle Promo";
+  if (info.includes("チャンピオンシップ")) return "Championship Promo";
+  if (/Vジャンプ/i.test(info)) return "V-Jump Promo";
+  if (info.includes("最強ジャンプ")) return "Saikyo Jump Promo";
+  if (info.includes("トレジャー")) return "Treasure Campaign Promo";
+  if (info.includes("アニバーサリー") || /anniversary/i.test(info)) return "Anniversary Promo";
+  if (info.includes("プロモーション") || /promo/i.test(info)) return "Promo";
 
-  // 1. Extract explicit #cardNumber (e.g. "#ST21-014", "#227/S-P", "#OP05-119", "#4")
-  const endHashMatch = text.match(/#([A-Za-z0-9][A-Za-z0-9./-]*)\s*$/);
-  if (endHashMatch) {
-    cardNumber = endHashMatch[1].trim();
-    text = text.slice(0, endHashMatch.index).trim();
-  } else {
-    const anyHashMatch = text.match(/#([A-Za-z0-9][A-Za-z0-9/-]*)/);
-    if (anyHashMatch) {
-      cardNumber = anyHashMatch[1].trim();
-      text = text.replace(anyHashMatch[0], " ").replace(/\s+/g, " ").trim();
-    } else {
-      const codeMatch = text.match(
-        /\b((?:OP|ST|EB|PRB|P)[0-9]{0,2}-[0-9]{2,4}|[A-Z]{2,5}-(?:EN|JP)?[0-9]{2,4})\b/i
-      );
-      if (codeMatch) {
-        cardNumber = codeMatch[1].toUpperCase();
-        text = text.replace(codeMatch[0], " ").replace(/\s+/g, " ").trim();
+  const pMatch = cardId.match(/_p(\d+)$/i);
+  if (pMatch) return Number(pMatch[1]) > 1 ? `Parallel P${pMatch[1]}` : "Parallel";
+  const rMatch = cardId.match(/_r(\d+)$/i);
+  if (rMatch) return "Reprint";
+  return "";
+}
+
+function parseBandaiJpCardlistHtml(html: string): CatalogCard[] {
+  const cards: CatalogCard[] = [];
+  const dlRegex = /<dl\s+class=["']modalCol["'][^>]*id=["']([^"']+)["'][^>]*>([\s\S]*?)<\/dl>/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = dlRegex.exec(html)) !== null) {
+    const rawId = m[1].trim();
+    const body = m[2] || "";
+
+    const nameM = body.match(/<div\s+class=["']cardName["'][^>]*>([\s\S]*?)<\/div>/i);
+    if (!nameM) continue;
+    const rawJpName = stripHtmlTags(nameM[1]);
+    if (!rawJpName) continue;
+
+    const infoSpans = [
+      ...(body.match(/<div\s+class=["']infoCol["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || "").matchAll(
+        /<span>([\s\S]*?)<\/span>/gi
+      ),
+    ].map((sm) => stripHtmlTags(sm[1]));
+
+    const cardNumber = infoSpans[0] || rawId.split("_")[0] || "";
+    const rarity = infoSpans[1] || "";
+
+    const getInfoRaw =
+      body.match(/<div\s+class=["']getInfo["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || "";
+    const getInfoClean = stripHtmlTags(
+      getInfoRaw
+        .replace(/<h3[^>]*>[\s\S]*?<\/h3>/gi, " ")
+        .replace(/<div\s+class=["']getInfoBtnCol["'][\s\S]*$/i, " ")
+    );
+
+    const imgM = body.match(/data-src=["']([^"']+\.(?:png|jpg|jpeg|webp)[^"']*)["']/i);
+    let imageUrl = "";
+    if (imgM?.[1]) {
+      const fileName = imgM[1].split("?")[0].split("/").pop() || "";
+      if (/^[A-Za-z0-9_-]{3,40}\.(?:png|jpg|jpeg|webp)$/i.test(fileName)) {
+        imageUrl = `/api/card-image?file=${encodeURIComponent(fileName)}`;
       }
     }
+
+    const baseEnName = translateBandaiJpOnePieceName(rawJpName);
+    const promoLabel = detectBandaiPromoLabel(rawId, getInfoClean);
+    const displayName =
+      promoLabel && !/^(?:Parallel|Reprint)/i.test(promoLabel)
+        ? `${baseEnName} (${promoLabel})`
+        : baseEnName;
+    const variant = /^(?:Parallel|Reprint)/i.test(promoLabel) ? promoLabel : "";
+
+    const setBase = getInfoClean || "One Piece Card Game";
+    const setName = /\(jp\)/i.test(setBase) ? setBase : `${setBase} (JP)`;
+
+    cards.push(
+      makeCard({
+        id: `op-bandai-jp-${rawId}`,
+        name: displayName,
+        game: "onepiece",
+        language: "JP",
+        set_name: setName,
+        card_number: cardNumber,
+        variant: variant || undefined,
+        rarity,
+        image_url: imageUrl,
+        market_price_usd: 0,
+        source: "bandai-jp",
+      })
+    );
   }
 
-  // Fallback: extract One Piece / promo code from URL slug (e.g. "...-st21-014")
-  if (!cardNumber && cardSlug) {
-    const slugCode = cardSlug.match(
-      /(?:^|-)((?:op|st|eb|prb|p)\d{0,2}-\d{2,4})(?:-|$)/i
-    );
-    if (slugCode) {
-      cardNumber = slugCode[1].toUpperCase();
+  return cards;
+}
+
+async function searchOnePieceBandaiJp(
+  q: string,
+  game: "all" | "pokemon" | "onepiece" | "yugioh"
+): Promise<CatalogCard[]> {
+  const trimmed = q.trim();
+  if (trimmed.length < 2) return [];
+
+  const tokens = normalizeText(trimmed).split(/\s+/).filter(Boolean);
+
+  // Pick the most targeted freewords term for Bandai's official Japanese cardlist:
+  // 1. Exact One Piece card code (e.g. ST21-014, OP05-119, P-043) -> tiny response (~50-150KB)
+  // 2. Promo/event keyword (e.g. magazine, flagship, vjump) -> tiny response
+  // 3. Mapped Japanese character name (e.g. luffy -> ルフィ) -> cached 15 min
+  // 4. Japanese query text directly when game === "onepiece"
+  let freeword = "";
+  const opCodeToken = tokens.find((t) =>
+    /^#?(?:op|st|eb|prb|p)\d{0,2}-\d{1,4}$/i.test(t)
+  );
+  if (opCodeToken) {
+    const cleanCode = opCodeToken.replace(/^#/, "").toUpperCase();
+    const parts = cleanCode.split("-");
+    const paddedSuffix = parts[1] && parts[1].length < 3 ? parts[1].padStart(3, "0") : parts[1];
+    freeword = paddedSuffix ? `${parts[0]}-${paddedSuffix}` : cleanCode;
+  }
+
+  const charJpToken = tokens.map((t) => EN_TO_JP_ONEPIECE_CHAR[t]).find(Boolean) || "";
+  const promoJpToken = tokens.map((t) => EN_TO_JP_ONEPIECE_PROMO[t]).find(Boolean) || "";
+
+  if (!freeword) {
+    if (promoJpToken && (charJpToken || game === "onepiece")) {
+      freeword = promoJpToken;
+    } else if (charJpToken) {
+      freeword = charJpToken;
+    } else if (game === "onepiece" && looksLikeJapanese(trimmed)) {
+      freeword = trimmed;
     }
   }
 
-  // Convert "[Magazine Promo]" -> "(Magazine Promo)" so makeCard keeps promo labels
-  // in card name while still extracting standard foil variants like "(Reverse Holo)"
-  text = text
-    .replace(/\[([^\]]+)\]/g, (_, inner) => {
-      const clean = String(inner || "").trim();
-      return clean ? ` (${clean})` : "";
-    })
-    .replace(/\s+/g, " ")
-    .trim();
+  if (!freeword) return [];
 
-  return {
-    name: text || decodeHtmlEntities(rawTitle),
-    cardNumber,
-  };
-}
-
-function normalizePriceChartingImage(rawUrl: string): string {
-  const u = (rawUrl || "").trim();
-  if (!u) return "";
-  if (/pricecharting\.com\/images\/(ebay|tcgplayer|icon|logo|placeholder|no-image)/i.test(u)) {
-    return "";
-  }
-  return u.startsWith("//") ? `https:${u}` : u;
-}
-
-async function searchPriceCharting(
-  q: string,
-  game: "all" | "pokemon" | "onepiece" | "yugioh",
-  lang: string
-): Promise<CatalogCard[]> {
-  const trimmed = q.trim();
-  if (trimmed.length < 3) return [];
-
-  const qLower = normalizeText(trimmed);
-  let pcQuery = trimmed;
-  if (game === "onepiece" && !qLower.includes("one piece")) {
-    pcQuery = `one piece ${trimmed}`;
-  } else if (game === "pokemon" && !qLower.includes("pokemon") && !qLower.includes("pokémon")) {
-    pcQuery = `pokemon ${trimmed}`;
-  } else if (game === "yugioh" && !qLower.includes("yugioh") && !qLower.includes("yu-gi-oh")) {
-    pcQuery = `yugioh ${trimmed}`;
-  }
-  if (lang === "jp" && !qLower.includes("japanese") && !/\bjp\b/i.test(qLower)) {
-    pcQuery = `${pcQuery} japanese`;
-  }
-
-  const cacheKey = `${game}|${lang}|${normalizeText(pcQuery)}`;
-  const cached = priceChartingCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < PRICECHARTING_CACHE_TTL_MS) {
+  const cacheKey = freeword.toLowerCase();
+  const cached = bandaiJpCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < BANDAI_JP_CACHE_TTL_MS) {
     return cached.data;
   }
 
   try {
-    const searchUrl = `https://www.pricecharting.com/search-products?q=${encodeURIComponent(
-      pcQuery
-    )}&type=prices`;
-    const res = await fetch(searchUrl, {
+    const body = new URLSearchParams({ freewords: freeword, series: "" });
+    const res = await fetch("https://www.onepiece-cardgame.com/cardlist/", {
+      method: "POST",
       headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
+        Referer: "https://www.onepiece-cardgame.com/cardlist/",
       },
-      signal: AbortSignal.timeout(4500),
+      body: body.toString(),
+      signal: AbortSignal.timeout(7500),
     });
     if (!res.ok) return [];
     const html = await res.text();
     if (!html) return [];
 
-    const results: CatalogCard[] = [];
-    const seenIds = new Set<string>();
-
-    const pushParsedCard = (params: {
-      href: string;
-      rawTitle: string;
-      rawSetName: string;
-      rawImage: string;
-      priceUsd: number;
-    }) => {
-      const cleanHref = decodeHtmlEntities(params.href);
-      const afterGame = cleanHref.split("/game/")[1];
-      if (!afterGame) return;
-      const segments = afterGame.split(/[?#]/)[0].split("/").filter(Boolean);
-      if (segments.length < 2) return;
-
-      const setSlug = segments[0];
-      const cardSlug = segments[segments.length - 1];
-      const classified = classifyPriceChartingSetSlug(setSlug);
-      if (!classified) return;
-
-      if (game !== "all" && classified.game !== game) return;
-      if (lang !== "all" && classified.language.toLowerCase() !== lang) return;
-
-      const id = `pc-${classified.language.toLowerCase()}-${setSlug}-${cardSlug}`;
-      if (seenIds.has(id)) return;
-      seenIds.add(id);
-
-      const { name, cardNumber } = parsePriceChartingTitle(params.rawTitle, cardSlug);
-      if (!name) return;
-
-      const setName = params.rawSetName || classified.fallbackSetName;
-      results.push(
-        makeCard({
-          id,
-          name,
-          game: classified.game,
-          language: classified.language,
-          set_name: setName,
-          card_number: cardNumber,
-          image_url: normalizePriceChartingImage(params.rawImage),
-          market_price_usd: params.priceUsd,
-          source: "pricecharting",
-        })
-      );
-    };
-
-    // Case A: Direct redirect to a single product page
-    if (html.includes('id="used_price"') && html.includes('id="product_name"')) {
-      const canonM =
-        html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
-        html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i);
-      const h1M = html.match(/<h1[^>]*id=["']product_name["'][^>]*>([\s\S]*?)<\/h1>/i);
-      if (canonM?.[1] && h1M?.[1]) {
-        const setAnchorM = h1M[1].match(/<a[^>]*>([\s\S]*?)<\/a>/i);
-        const rawSetName = setAnchorM ? stripHtmlTags(setAnchorM[1]) : "";
-        const rawTitle = stripHtmlTags(h1M[1].replace(/<a[^>]*>[\s\S]*?<\/a>/gi, " "));
-        const imgM =
-          html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
-          html.match(
-            /(?:data-src|src)=["']((?:https?:)?\/\/storage\.googleapis\.com\/images\.pricecharting\.com\/[^"']+)["']/i
-          );
-        const priceM = html.match(
-          /<td[^>]*id=["']used_price["'][^>]*>[\s\S]*?\$([\d,]+(?:\.\d{1,2})?)/i
-        );
-        const priceUsd = priceM ? Number(priceM[1].replace(/,/g, "")) || 0 : 0;
-
-        pushParsedCard({
-          href: canonM[1],
-          rawTitle,
-          rawSetName,
-          rawImage: imgM?.[1] || "",
-          priceUsd,
-        });
-      }
-    } else {
-      // Case B: Search results table (<tr id="product-..."> / <tr data-product="...">)
-      const rowMatches = [
-        ...html.matchAll(
-          /<tr[^>]*(?:id=["']product-\d+["']|data-product=["']\d+["'])[^>]*>([\s\S]*?)<\/tr>/gi
-        ),
-      ];
-      for (const rm of rowMatches.slice(0, 45)) {
-        const rowHtml = rm[1] || "";
-        const titleCellM = rowHtml.match(
-          /<td[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/td>/i
-        );
-        const titleSource = titleCellM ? titleCellM[1] : rowHtml;
-        const linkM = titleSource.match(
-          /<a[^>]+href=["']([^"']*\/game\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
-        );
-        if (!linkM) continue;
-
-        const consoleCellM = rowHtml.match(
-          /<td[^>]*class=["'][^"']*console[^"']*["'][^>]*>([\s\S]*?)<\/td>/i
-        );
-        const rawSetName = consoleCellM ? stripHtmlTags(consoleCellM[1]) : "";
-        const imgM = rowHtml.match(
-          /(?:data-src|data-original|src)=["']((?:https?:)?\/\/storage\.googleapis\.com\/images\.pricecharting\.com\/[^"']+)["']/i
-        );
-        const priceM =
-          rowHtml.match(
-            /<td[^>]*class=["'][^"']*used_price[^"']*["'][^>]*>[\s\S]*?\$([\d,]+(?:\.\d{1,2})?)/i
-          ) || rowHtml.match(/class=["'][^"']*js-price[^"']*["'][^>]*>\s*\$([\d,]+(?:\.\d{1,2})?)/i);
-        const priceUsd = priceM ? Number(priceM[1].replace(/,/g, "")) || 0 : 0;
-
-        pushParsedCard({
-          href: linkM[1],
-          rawTitle: stripHtmlTags(linkM[2]),
-          rawSetName,
-          rawImage: imgM?.[1] || "",
-          priceUsd,
-        });
-      }
+    const parsed = parseBandaiJpCardlistHtml(html);
+    if (bandaiJpCache.size >= 50) {
+      const oldestKey = bandaiJpCache.keys().next().value;
+      if (oldestKey) bandaiJpCache.delete(oldestKey);
     }
-
-    if (priceChartingCache.size >= 80) {
-      const oldestKey = priceChartingCache.keys().next().value;
-      if (oldestKey) priceChartingCache.delete(oldestKey);
-    }
-    priceChartingCache.set(cacheKey, { data: results, fetchedAt: Date.now() });
-    return results;
+    bandaiJpCache.set(cacheKey, { data: parsed, fetchedAt: Date.now() });
+    return parsed;
   } catch {
     return [];
   }
@@ -1525,13 +1559,11 @@ export async function GET(req: NextRequest) {
   if (wantOnePiece) {
     if (wantEN) tasks.push(searchOnePiece(q, "EN"));
     if (lang === "jp") tasks.push(searchOnePiece(q, "JP"));
+    if (wantJP) tasks.push(searchOnePieceBandaiJp(q, game));
   }
   if (wantYugioh) {
     if (wantEN) tasks.push(searchYugioh(q, "EN"));
     if (lang === "jp") tasks.push(searchYugioh(q, "JP"));
-  }
-  if (q.length >= 3) {
-    tasks.push(searchPriceCharting(q, game, lang));
   }
 
   const settled = await Promise.allSettled(tasks);
